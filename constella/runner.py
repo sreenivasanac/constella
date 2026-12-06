@@ -286,7 +286,7 @@ def main(argv=None):
     p.add_argument("--accept", type=float, default=ACCEPT)
     p.add_argument("--max-usd", type=float, default=MAX_USD)
     p.add_argument("--decider", choices=list(PROVIDERS), default=DEFAULT_PROVIDER,
-                   help="decision API: typesafe (Jev), gemini (Gemini Decisions) or openai (OpenAI Decisions)")
+                   help="decision API: typesafe (Jev), fastino (GLiDE), gemini (Gemini Decisions) or openai (OpenAI Decisions)")
 
     p = command("export", cmd_export)
     p.add_argument("-o", "--output")

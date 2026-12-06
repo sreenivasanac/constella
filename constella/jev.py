@@ -1,7 +1,7 @@
 """A small client for decision APIs: Noul (probability of yes) and Score questions.
 
-Three providers answer the same questions: TypeSafe Jev (the default), Google's Gemini
-Decisions API and OpenAI's Decisions API. Pick one with ``Jev(provider=...)``.
+Four providers answer the same questions: TypeSafe Jev (the default), Fastino GLiDE,
+Google's Gemini Decisions API and OpenAI's Decisions API. Pick one with ``Jev(provider=...)``.
 
 One call takes many (question, item) pairs and packs them into as few requests
 as possible, because every request carries a fixed token overhead. Numbers in
@@ -53,18 +53,21 @@ PROVIDERS = {
     # 145 tokens per question makes by="question" costly here; Score allows 2-10 levels only.
     "openai": Provider("https://api.openai.com/v1/decisions", "gpt-6-luna", "OPENAI_API_KEY", 0.10 / 1e6, 5, 145,
                        usd_per_cached_token=0.01 / 1e6, usd_per_cache_write_token=0.125 / 1e6),
+    # Speaks TypeSafe's System One format; the item text is billed once, each question about 55 tokens.
+    "fastino": Provider("https://api.fastino.ai/v1/systemone", "fastino/GLiDE", "FASTINO_API_KEY", 0.04 / 1e6, 0, 55),
 }
 DEFAULT_PROVIDER = "typesafe"
+SYSTEM_ONE = {"typesafe", "fastino"}  # providers that take TypeSafe's request shape unchanged
 CHARS_PER_TOKEN = 4.0  # English prose (measured on X posts); used only for estimates
 ITEMS_PER_REQUEST = 100  # one question per item, as TypeSafe's search cookbook packs them
-MAX_QUESTIONS_PER_REQUEST = 400  # OpenAI's limit, the lowest of the three providers
+MAX_QUESTIONS_PER_REQUEST = 400  # OpenAI's limit, the lowest of the providers
 MAX_REQUEST_TOKENS = 48_000  # the API allows 64,000 per request; estimates are rough, so stay under
 CONCURRENCY = 8
 TIMEOUT_S = 120.0
 MAX_RETRIES = 5
 BACKOFF_FIRST_S = 0.5
 BACKOFF_MAX_S = 30.0
-RETRY_STATUS = {429, 500, 502, 503, 504, 529}  # rate limit, overload and server errors
+RETRY_STATUS = {425, 429, 500, 502, 503, 504, 529}  # too early (Fastino), rate limit, overload and server errors
 
 # Shape "question": the question is the state, each item is one Noul/Score whose instructions hold the item.
 ITEM_FRAME = {
@@ -182,7 +185,7 @@ def estimate(pairs: Sequence[Pair], by: str = "question", provider: str = DEFAUL
     prov = PROVIDERS[provider]
     spend = Spend()
     for state, questions, chunk in _plan(pairs, by):
-        if provider != "typesafe":  # count what is sent: _plain copies Noul criteria into every question
+        if provider not in SYSTEM_ONE:  # count what is sent: _plain copies Noul criteria into every question
             state, questions, _ = _plain(state, questions)
         chars = len(json.dumps(state, ensure_ascii=False)) + sum(len(json.dumps(q, ensure_ascii=False)) for q in questions.values())
         spend.requests += 1
@@ -222,7 +225,7 @@ def _plain(state, questions: dict) -> tuple[str, dict, bool]:
 
 def _request(provider: str, model: str, state, questions: dict) -> dict:
     """The request body in the provider's own shape, from the TypeSafe-shaped state and questions."""
-    if provider == "typesafe":
+    if provider in SYSTEM_ONE:
         return {"model": model, "state": state, "questions": questions}
     text, questions, framed = _plain(state, questions)
     if provider == "gemini":
@@ -271,13 +274,14 @@ def _read(answer: dict) -> Answer | None:
     if answer["type"] in ("noul", "predicate"):
         return Answer(float(answer["noul"] if "noul" in answer else answer["probability"]))
     top = max(1, len(answer["probabilities"]) - 1)
-    return Answer(float(answer["score"]) / top, float(answer["confidence"]))
+    # Fastino's "score" is the winning level's index; its weighted score, like everyone else's "score", is "expected_level"
+    return Answer(float(answer.get("expected_level", answer["score"])) / top, float(answer["confidence"]))
 
 
 class Jev:
     """Synchronous (``ask``) and asynchronous (``ask_async``) access to a decision API. No cache; see ``ask_cached``.
 
-    ``provider`` is "typesafe" (default), "gemini" or "openai"; ``model`` and ``url`` default to the
+    ``provider`` is "typesafe" (default), "fastino", "gemini" or "openai"; ``model`` and ``url`` default to the
     provider's (``url`` also lets any TypeSafe-compatible endpoint stand in).
     """
 

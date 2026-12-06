@@ -246,3 +246,22 @@ def test_estimate_counts_criteria_copied_into_each_question():
 def test_no_request_holds_more_than_400_questions():
     qs = [Question(f"Is this about topic {n}?") for n in range(401)]
     assert estimate([(q, 1, "x") for q in qs], by="item").requests == 2
+
+
+def test_fastino_sends_the_system_one_shape_and_reads_its_weighted_score():
+    calls = []
+
+    def handle(request):
+        body = json.loads(request.content); calls.append((dict(request.headers), body))
+        ans = {k: {"type": "score", "score": 2, "expected_level": 1.5, "confidence": 0.4, "probabilities": {"0": 0.1, "1": 0.3, "2": 0.6}}
+               if q["type"] == "score" else {"type": "noul", "noul": 0.9} for k, q in body["questions"].items()}
+        return httpx.Response(200, json={"model": "glide", "answers": ans, "usage": {"input_tokens": 1000, "output_tokens": 0}})
+
+    jev = Jev(api_key="k", provider="fastino", transport=httpx.MockTransport(handle))
+    score = Question("How good?", levels=("bad", "ok", "good"))
+    answers, spend = jev.ask([(Q, 1, "a cat"), (score, 1, "a cat")], by="item")
+    assert answers == [Answer(0.9), Answer(0.75, 0.4)]  # expected_level 1.5 of 2, not the winning index 2
+    headers, body = calls[0]
+    assert headers["authorization"] == "Bearer k" and body["model"] == "fastino/GLiDE" and body["state"] == "a cat"
+    assert spend.usd == pytest.approx(1000 * 0.04 / 1e6)
+    assert estimate([(Q, n, "x") for n in range(10)], provider="fastino").requests == 1

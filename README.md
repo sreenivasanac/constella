@@ -23,10 +23,11 @@ export TYPESAFE_API_KEY=...                     # only for Jev calls
 | Provider | Model | Key | $ per 1M input tokens | Overhead (tokens) | JevBench Intelligence / Calibration |
 |---|---|---|---|---|---|
 | `typesafe` (default) | `jev-1.14.0` | `TYPESAFE_API_KEY` | 0.042 | 260 per request, 8 per question | 60 / 90 |
+| `fastino` | `fastino/GLiDE` | `FASTINO_API_KEY` | 0.04 | 0 per request, 55 per question | 76 / 93 |
 | `gemini` (beta) | `gemini-decision-1` | `GEMINI_API_KEY` | 0.10 | 43 per request, 40 per question | 67 / 90 |
 | `openai` | `gpt-6-luna` | `OPENAI_API_KEY` | 0.10 (cached 0.01) | 5 per request, 145 per question | 57 / 90 |
 
-Overheads were measured on 2026-12-05. JevBench scores come from benchmarkheaven.com, 2026-11-26. Gemini's free tier trains on what you send, so use a paid key for private items. OpenAI's score questions take 2 to 10 levels. `Jev(url=...)` points the `typesafe` provider at any endpoint that speaks TypeSafe's API.
+Overheads were measured on 2026-12-05. JevBench scores come from benchmarkheaven.com, 2026-11-26. Gemini's free tier trains on what you send, so use a paid key for private items. OpenAI's score questions take 2 to 10 levels. In our 2026-12-05 comparison on 100 Kosha bookmarks, Fastino was the most precise at the 0.8 cut (89% of labels correct, 90% of items placed, against Jev's 75% and 78%), at about 1.5× Jev's cost per item. `Jev(url=...)` points the `typesafe` provider at any endpoint that speaks TypeSafe's API.
 
 Python 3.11 or later. Dependencies: numpy, scikit-learn, httpx.
 
