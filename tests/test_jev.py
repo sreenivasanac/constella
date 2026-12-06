@@ -141,3 +141,108 @@ def test_partial_answers_survive_a_failed_request(tmp_path):
     with pytest.raises(JevError):
         ask_cached(Half(), [(Q, 1, "a"), (Q, 2, "b")], cache)
     assert list(cache.get_many([cache_key(Q, 1, "a", "fake"), cache_key(Q, 2, "b", "fake")]).values()) == [Answer(0.7)]
+
+
+def provider_server(calls, provider):
+    """A fake Gemini or OpenAI decision endpoint answering in that provider's own shape."""
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        calls.append((dict(request.headers), body))
+        qs = body["questions"].items() if provider == "gemini" else [(q["name"], q) for q in body["questions"]]
+        out = {}
+        for name, q in qs:
+            yes = 0.9 if "cat" in (body["input"] + json.dumps(q["instructions"])).replace("cats?", "") else 0.1
+            if q["type"] in ("noul", "predicate"):
+                out[name] = {"type": q["type"], "noul": yes} if provider == "gemini" else {"type": "predicate", "name": name, "probability": yes}
+            elif provider == "gemini":
+                out[name] = {"type": "score", "score": 1.5, "confidence": 0.4, "probabilities": {"0": 0.2, "1": 0.1, "2": 0.7}}
+            else:
+                out[name] = {"type": "score", "name": name, "score": 1.5, "confidence": 0.4, "probabilities": [{"value": i} for i in range(3)]}
+        if provider == "gemini":
+            return httpx.Response(200, json={"answers": out, "usage": {"total_input_tokens": 1000}})
+        return httpx.Response(200, json={"answers": list(out.values()),
+                                         "usage": {"input_tokens": 1000, "input_tokens_details": {"cached_tokens": 400, "cache_write_tokens": 100}}})
+
+    return httpx.MockTransport(handle)
+
+
+@pytest.mark.parametrize("provider", ["gemini", "openai"])
+def test_other_providers_get_their_own_request_shape_and_price(provider):
+    calls = []
+    jev = Jev(api_key="k", provider=provider, transport=provider_server(calls, provider))
+    q2 = Question("Is this about dogs?", "It is.", "It is not.")
+    score = Question("How good?", levels=("bad", "ok", "good"))
+    answers, spend = jev.ask([(Q, 1, "a cat"), (q2, 1, "a cat"), (score, 1, "a cat"), (Q, 2, "a dog")], by="item")
+    assert [a.value for a in answers] == [0.9, 0.9, 0.75, 0.1] and answers[2].confidence == 0.4
+    headers, body = calls[0]
+    assert body["model"] == ("gemini-decision-1" if provider == "gemini" else "gpt-6-luna")
+    if provider == "gemini":
+        assert headers["x-goog-api-key"] == "k"
+        assert {"true_description": "It is.", "false_description": "It is not."} in [q.get("criteria") for q in body["questions"].values()]
+        assert spend.usd == pytest.approx(2000 * 0.10 / 1e6)
+    else:
+        assert headers["authorization"] == "Bearer k"
+        assert any("Yes means: It is." in q["instructions"] for q in body["questions"])
+        assert spend.usd == pytest.approx(2 * (500 * 0.10 + 400 * 0.01 + 100 * 0.125) / 1e6)  # reads cheaper, writes dearer
+
+
+def test_by_question_sends_plain_text_to_other_providers():
+    calls = []
+    jev = Jev(api_key="k", provider="gemini", transport=provider_server(calls, "gemini"))
+    answers, _ = jev.ask([(Q, n, "a cat" if n else "a dog") for n in range(3)])
+    assert [a.value for a in answers] == [0.1, 0.9, 0.9]
+    assert all(isinstance(q["instructions"], str) for q in calls[0][1]["questions"].values())
+
+
+def test_unknown_provider_and_missing_key(monkeypatch):
+    with pytest.raises(JevError, match="unknown provider"):
+        Jev(api_key="k", provider="nope")
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    with pytest.raises(JevError, match="GEMINI_API_KEY"):
+        Jev(provider="gemini")
+
+
+def test_estimate_uses_the_provider_price_and_overheads():
+    pairs = [(Q, n, "x" * 400) for n in range(100)]
+    jev_cost, gem, oai = (estimate(pairs, provider=p) for p in ("typesafe", "gemini", "openai"))
+    assert jev_cost.input_tokens < gem.input_tokens < oai.input_tokens
+    assert gem.usd == pytest.approx(gem.input_tokens * 0.10 / 1e6)
+
+
+def test_a_refusal_keeps_the_other_paid_answers(tmp_path):
+    def handle(request):
+        qs = json.loads(request.content)["questions"]
+        ans = [{"type": "refusal", "name": q["name"]} if "dogs" in q["instructions"] else
+               {"type": "predicate", "name": q["name"], "probability": 0.8} for q in qs]
+        return httpx.Response(200, json={"answers": ans, "usage": {"input_tokens": 100}})
+
+    jev = Jev(api_key="k", provider="openai", transport=httpx.MockTransport(handle))
+    cache = DiskCache(tmp_path / "c.sqlite")
+    with pytest.raises(JevError, match="refused 1 of 2") as err:
+        ask_cached(jev, [(Q, 1, "a cat"), (Question("Is this about dogs?"), 1, "a cat")], cache, by="item")
+    answers, spend = err.value.partial
+    assert answers == [Answer(0.8), None] and spend.input_tokens == 100
+    assert len(cache.get_many([cache_key(Q, 1, "a cat", "gpt-6-luna")])) == 1  # the answered one is cached
+
+
+def test_by_question_moves_noul_criteria_into_each_openai_question():
+    calls = []
+    jev = Jev(api_key="k", provider="openai", transport=provider_server(calls, "openai"))
+    q = Question("Is this about dogs?", "It is.", "It is not.")
+    jev.ask([(q, 1, "a cat"), (q, 2, "a dog")])
+    body = calls[0][1]
+    assert body["input"] == "Check: Is this about dogs?"
+    assert all(x["instructions"].endswith("Yes means: It is.\nNo means: It is not.") for x in body["questions"])
+
+
+def test_estimate_counts_criteria_copied_into_each_question():
+    q = Question("Is this about dogs?", "y" * 1000, "n" * 1000)
+    pairs = [(q, n, "x") for n in range(100)]
+    assert estimate(pairs, provider="gemini").input_tokens > 100 * 500  # copied 100 times, not once
+    assert estimate(pairs).input_tokens < 10_000  # TypeSafe sends them once, in the state
+
+
+def test_no_request_holds_more_than_400_questions():
+    qs = [Question(f"Is this about topic {n}?") for n in range(401)]
+    assert estimate([(q, 1, "x") for q in qs], by="item").requests == 2

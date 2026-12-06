@@ -16,6 +16,18 @@ uv add git+https://github.com/sreenivasanac/constella  # or: uv sync, inside a c
 export TYPESAFE_API_KEY=...                     # only for Jev calls
 ```
 
+### Decision API
+
+`Jev(provider=...)` and `constella score --decider ...` pick the API that answers the yes/no and score questions. The answer cache is keyed by model, so answers from different providers never mix.
+
+| Provider | Model | Key | $ per 1M input tokens | Overhead (tokens) | JevBench Intelligence / Calibration |
+|---|---|---|---|---|---|
+| `typesafe` (default) | `jev-1.14.0` | `TYPESAFE_API_KEY` | 0.042 | 260 per request, 8 per question | 60 / 90 |
+| `gemini` (beta) | `gemini-decision-1` | `GEMINI_API_KEY` | 0.10 | 43 per request, 40 per question | 67 / 90 |
+| `openai` | `gpt-6-luna` | `OPENAI_API_KEY` | 0.10 (cached 0.01) | 5 per request, 145 per question | 57 / 90 |
+
+Overheads were measured on 2026-12-05. JevBench scores come from benchmarkheaven.com, 2026-11-26. Gemini's free tier trains on what you send, so use a paid key for private items. OpenAI's score questions take 2 to 10 levels. `Jev(url=...)` points the `typesafe` provider at any endpoint that speaks TypeSafe's API.
+
 Python 3.11 or later. Dependencies: numpy, scikit-learn, httpx.
 
 ## Library
@@ -62,7 +74,7 @@ Calling `score_labels` again with the same cache sends only the questions that w
 | `score_labels(items, labels, vectors, label_vectors, jev, cache=None, accept=0.8)` | `assignments, pending, spend, scores` |
 | `tree_hints(assignments, labels)` | empty, too-broad and overlapping labels, from counts |
 | `Jev().ask(pairs, by="question")`, `await Jev().ask_async(...)` | answers and spend for `(Question, item id, text)` pairs |
-| `estimate(pairs, by)` | the expected spend, without calling the API |
+| `estimate(pairs, by, provider="typesafe")` | the expected spend, without calling the API |
 | `ask_cached(jev, pairs, cache, by)` | the same, asking only what the cache lacks |
 
 A cache is any object with `get_many(keys)` and `put_many({key: answer})`; a key is `(question hash, item id, text hash)`. `DiskCache(path)` is a SQLite file.

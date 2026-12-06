@@ -1,4 +1,7 @@
-"""A small client for TypeSafe Jev: Noul (probability of yes) and Score questions.
+"""A small client for decision APIs: Noul (probability of yes) and Score questions.
+
+Three providers answer the same questions: TypeSafe Jev (the default), Google's Gemini
+Decisions API and OpenAI's Decisions API. Pick one with ``Jev(provider=...)``.
 
 One call takes many (question, item) pairs and packs them into as few requests
 as possible, because every request carries a fixed token overhead. Numbers in
@@ -26,8 +29,35 @@ API_KEY_ENV = "TYPESAFE_API_KEY"
 USD_PER_TOKEN = 0.042 / 1e6  # input tokens; output is free
 REQUEST_OVERHEAD_TOKENS = 260  # billed once per request, whatever it holds (measured)
 QUESTION_OVERHEAD_TOKENS = 8  # per question, on top of its own text (measured)
+
+
+@dataclass(frozen=True)
+class Provider:
+    """One decision API: where to send, which key, what it costs. Overheads measured 2026-12-05."""
+
+    url: str
+    model: str
+    key_env: str
+    usd_per_token: float
+    request_overhead: int
+    question_overhead: int
+    usd_per_cached_token: float | None = None  # only OpenAI reports cache reads...
+    usd_per_cache_write_token: float | None = None  # ...and writes (30-minute TTL, the only one offered)
+
+
+PROVIDERS = {
+    "typesafe": Provider(JEV_URL, JEV_MODEL, API_KEY_ENV, USD_PER_TOKEN, REQUEST_OVERHEAD_TOKENS, QUESTION_OVERHEAD_TOKENS),
+    # Beta. Free tier trains on your data; use a paid key for private items.
+    "gemini": Provider("https://generativelanguage.googleapis.com/v1beta/decisions", "gemini-decision-1",
+                       "GEMINI_API_KEY", 0.10 / 1e6, 43, 40),
+    # 145 tokens per question makes by="question" costly here; Score allows 2-10 levels only.
+    "openai": Provider("https://api.openai.com/v1/decisions", "gpt-6-luna", "OPENAI_API_KEY", 0.10 / 1e6, 5, 145,
+                       usd_per_cached_token=0.01 / 1e6, usd_per_cache_write_token=0.125 / 1e6),
+}
+DEFAULT_PROVIDER = "typesafe"
 CHARS_PER_TOKEN = 4.0  # English prose (measured on X posts); used only for estimates
 ITEMS_PER_REQUEST = 100  # one question per item, as TypeSafe's search cookbook packs them
+MAX_QUESTIONS_PER_REQUEST = 400  # OpenAI's limit, the lowest of the three providers
 MAX_REQUEST_TOKENS = 48_000  # the API allows 64,000 per request; estimates are rough, so stay under
 CONCURRENCY = 8
 TIMEOUT_S = 120.0
@@ -115,7 +145,8 @@ def _plan(pairs: Sequence[Pair], by: str) -> list[tuple[object, dict, list[int]]
         for i in idxs:
             q, _, text = pairs[i]
             cost = len(text if by == "question" else q.instructions) / CHARS_PER_TOKEN + 40
-            if chunk and (tokens + cost > MAX_REQUEST_TOKENS or (by == "question" and len(chunk) >= ITEMS_PER_REQUEST)):
+            if chunk and (tokens + cost > MAX_REQUEST_TOKENS or len(chunk) >= MAX_QUESTIONS_PER_REQUEST
+                          or (by == "question" and len(chunk) >= ITEMS_PER_REQUEST)):
                 plans.append((key, chunk))
                 chunk, tokens = [], 0
             chunk.append(i)
@@ -145,51 +176,141 @@ def _plan(pairs: Sequence[Pair], by: str) -> list[tuple[object, dict, list[int]]
     return out
 
 
-def estimate(pairs: Sequence[Pair], by: str = "question") -> Spend:
-    """What a call would cost, from character counts. No network. Within about 10% on English text (measured)."""
+def estimate(pairs: Sequence[Pair], by: str = "question", provider: str = DEFAULT_PROVIDER) -> Spend:
+    """What a call would cost, from character counts. No network. Within about 10% on English text for
+    TypeSafe (measured); the other providers' overheads come from a few probe requests."""
+    prov = PROVIDERS[provider]
     spend = Spend()
     for state, questions, chunk in _plan(pairs, by):
+        if provider != "typesafe":  # count what is sent: _plain copies Noul criteria into every question
+            state, questions, _ = _plain(state, questions)
         chars = len(json.dumps(state, ensure_ascii=False)) + sum(len(json.dumps(q, ensure_ascii=False)) for q in questions.values())
         spend.requests += 1
         spend.asked += len(chunk)
-        spend.input_tokens += int(REQUEST_OVERHEAD_TOKENS + chars / CHARS_PER_TOKEN + QUESTION_OVERHEAD_TOKENS * len(chunk))
-    spend.usd = spend.input_tokens * USD_PER_TOKEN
+        spend.input_tokens += int(prov.request_overhead + chars / CHARS_PER_TOKEN + prov.question_overhead * len(chunk))
+    # errs high for OpenAI: any shared input may be billed as a cache write, the dearer rate, so --max-usd holds
+    spend.usd = spend.input_tokens * max(prov.usd_per_token, prov.usd_per_cache_write_token or 0.0)
     return spend
 
 
-def _read(answer: dict) -> Answer:
-    if answer["type"] == "noul":
-        return Answer(float(answer["noul"]))
+# OpenAI refused bare statements ("This item is about X.") on some items in a 2026-12-05 probe; asked as a question it answers.
+OPENAI_PREDICATE_PREFIX = "Is this statement true of the input? "
+# by="question" for Gemini and OpenAI: TypeSafe's frame talks about "the state", and OpenAI refused or
+# misread it; this wording answered cleanly in the same probe.
+PLAIN_ITEM_FRAME = {"noul": "Does the check in the input hold for this item?", "score": "Rate this item on the question in the input."}
+
+
+def _plain(state, questions: dict) -> tuple[str, dict, bool]:
+    """Plain-text input and questions for Gemini and OpenAI, and whether the by="question" frame was used.
+    A Noul's yes/no criteria move from the shared input into each question: with them in the input,
+    OpenAI said a recipe was "about making video games" (0.95); per question it said 0.00."""
+    if not any(isinstance(q["instructions"], dict) for q in questions.values()):
+        return state, questions, False
+    crit = None
+    if isinstance(state, dict):  # a Noul with criteria
+        state, crit = state["question"], {"true": state["yes_means"], "false": state["no_means"]}
+    kind = next(iter(questions.values()))["type"]
+    text = f"{'Check' if kind == 'noul' else 'Question'}: {state}"
+    out = {}
+    for k, q in questions.items():
+        q = {**q, "instructions": f"{PLAIN_ITEM_FRAME[q['type']]}\nItem: {q['instructions']['item']}"}
+        if crit:
+            q["criteria"] = crit
+        out[k] = q
+    return text, out, True
+
+
+def _request(provider: str, model: str, state, questions: dict) -> dict:
+    """The request body in the provider's own shape, from the TypeSafe-shaped state and questions."""
+    if provider == "typesafe":
+        return {"model": model, "state": state, "questions": questions}
+    text, questions, framed = _plain(state, questions)
+    if provider == "gemini":
+        out = {}
+        for k, q in questions.items():
+            body = {"type": q["type"], "instructions": q["instructions"]}
+            c = q.get("criteria")
+            if isinstance(c, dict):
+                body["criteria"] = {"true_description": c["true"], "false_description": c["false"]}
+            elif c:
+                body["criteria"] = c
+            out[k] = body
+        return {"model": model, "input": text, "questions": out}
+    out = []  # openai: a list of named questions; Noul criteria go into the instructions
+    for k, q in questions.items():
+        c = q.get("criteria")
+        if q["type"] == "noul":
+            body = q["instructions"] if framed else OPENAI_PREDICATE_PREFIX + q["instructions"]
+            if c:
+                body += f"\nYes means: {c['true']}\nNo means: {c['false']}"
+            out.append({"type": "predicate", "name": k, "instructions": body})
+        else:
+            out.append({"type": "score", "name": k, "instructions": q["instructions"], "levels": [{"label": lv} for lv in c]})
+    return {"model": model, "input": text, "questions": out}
+
+
+def _answers(data: dict) -> dict:
+    """Answers keyed by question id; OpenAI returns a list carrying each question's name."""
+    a = data["answers"]
+    return {x["name"]: x for x in a} if isinstance(a, list) else a
+
+
+def _usage(prov: Provider, usage: dict) -> tuple[int, float]:
+    """Billed input tokens and their USD. OpenAI counts cache reads and writes inside input_tokens."""
+    tokens = int(usage.get("input_tokens", usage.get("total_input_tokens", 0)))
+    details = usage.get("input_tokens_details") or {}
+    read = int(details.get("cached_tokens", 0)) if prov.usd_per_cached_token else 0
+    write = int(details.get("cache_write_tokens", 0)) if prov.usd_per_cache_write_token else 0
+    return tokens, ((tokens - read - write) * prov.usd_per_token + read * (prov.usd_per_cached_token or 0.0)
+                    + write * (prov.usd_per_cache_write_token or 0.0))
+
+
+def _read(answer: dict) -> Answer | None:
+    if answer["type"] == "refusal":  # OpenAI may decline one question; the caller reports it
+        return None
+    if answer["type"] in ("noul", "predicate"):
+        return Answer(float(answer["noul"] if "noul" in answer else answer["probability"]))
     top = max(1, len(answer["probabilities"]) - 1)
     return Answer(float(answer["score"]) / top, float(answer["confidence"]))
 
 
 class Jev:
-    """Synchronous (``ask``) and asynchronous (``ask_async``) access to Jev. No cache; see ``ask_cached``."""
+    """Synchronous (``ask``) and asynchronous (``ask_async``) access to a decision API. No cache; see ``ask_cached``.
+
+    ``provider`` is "typesafe" (default), "gemini" or "openai"; ``model`` and ``url`` default to the
+    provider's (``url`` also lets any TypeSafe-compatible endpoint stand in).
+    """
 
     def __init__(
         self,
         api_key: str | None = None,
-        model: str = JEV_MODEL,
+        model: str | None = None,
         concurrency: int = CONCURRENCY,
         timeout: float = TIMEOUT_S,
         transport: httpx.AsyncBaseTransport | None = None,  # tests pass httpx.MockTransport
+        provider: str = DEFAULT_PROVIDER,
+        url: str | None = None,
     ):
-        self._key = api_key or os.environ.get(API_KEY_ENV)
+        if provider not in PROVIDERS:
+            raise JevError(f"unknown provider {provider!r}; choose one of {', '.join(PROVIDERS)}")
+        self.provider = provider
+        self._prov = PROVIDERS[provider]
+        self._key = api_key or os.environ.get(self._prov.key_env)
         if not self._key:
-            raise JevError(f"{API_KEY_ENV} is not set")
-        self.model = model
+            raise JevError(f"{self._prov.key_env} is not set")
+        self.model = model or self._prov.model
+        self.url = url or self._prov.url
         self.concurrency = concurrency
         self.timeout = timeout
         self._transport = transport
 
     async def _post(self, client: httpx.AsyncClient, state, questions: dict) -> dict:
         """One request with retries. Waits as long as Retry-After says, else doubles the wait with jitter."""
-        body = {"model": self.model, "state": state, "questions": questions}
+        body = _request(self.provider, self.model, state, questions)
         last = ""
         for attempt in range(MAX_RETRIES + 1):
             try:
-                r = await client.post(JEV_URL, json=body)
+                r = await client.post(self.url, json=body)
             except httpx.TransportError as ex:
                 last = type(ex).__name__
             else:
@@ -204,25 +325,29 @@ class Jev:
                     continue
             if attempt < MAX_RETRIES:
                 await asyncio.sleep(min(BACKOFF_MAX_S, BACKOFF_FIRST_S * 2**attempt) * (0.5 + random.random()))
-        raise JevError(f"Jev request failed: {last}")
+        raise JevError(f"{self.provider} request failed: {last}")
 
     async def ask_async(self, pairs: Sequence[Pair], by: str = "question") -> tuple[list[Answer], Spend]:
         """Answer every (question, item id, text) pair. Returns answers in the order given, and the spend."""
         answers: list = [None] * len(pairs)
         spend = Spend()
         gate = asyncio.Semaphore(self.concurrency)
-        headers = {"Authorization": f"Bearer {self._key}"}
+        headers = {"x-goog-api-key": self._key} if self.provider == "gemini" else {"Authorization": f"Bearer {self._key}"}
 
         async def run(state, questions, chunk):
             async with gate:
                 data = await self._post(client, state, questions)
+            got = _answers(data)
             for n, i in enumerate(chunk):
-                answers[i] = _read(data["answers"][f"q{n}"])
-            tokens = int(data.get("usage", {}).get("input_tokens", 0))
+                answers[i] = _read(got[f"q{n}"])
+            tokens, usd = _usage(self._prov, data.get("usage") or {})
             spend.requests += 1
             spend.asked += len(chunk)
             spend.input_tokens += tokens
-            spend.usd += tokens * USD_PER_TOKEN
+            spend.usd += usd
+            refused = sum(answers[i] is None for i in chunk)
+            if refused:  # after the spend is counted, so the paid answers survive in err.partial
+                raise JevError(f"{self.provider} refused {refused} of {len(chunk)} questions")
 
         async with httpx.AsyncClient(headers=headers, timeout=self.timeout, transport=self._transport) as client:
             results = await asyncio.gather(*(run(*p) for p in _plan(pairs, by)), return_exceptions=True)

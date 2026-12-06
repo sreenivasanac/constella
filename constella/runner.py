@@ -24,7 +24,7 @@ import httpx
 import numpy as np
 
 from constella.groups import group, nearest_groups
-from constella.jev import DiskCache, Jev, estimate
+from constella.jev import DEFAULT_PROVIDER, PROVIDERS, DiskCache, Jev, estimate
 from constella.labels import ACCEPT, SHORTLIST, Label, shortlist
 from constella.loop import item_text, label_question, score_labels, tree_hints
 
@@ -181,11 +181,11 @@ def cmd_score(args):
 
     # worst case: nothing is cached yet
     questions = [label_question(label) for label in labels]
-    worst = estimate([(questions[j], item["id"], item_text(item)) for item, near in zip(items, shortlist(vectors, label_vectors, SHORTLIST)) for j in near], by="item")
+    worst = estimate([(questions[j], item["id"], item_text(item)) for item, near in zip(items, shortlist(vectors, label_vectors, SHORTLIST)) for j in near], by="item", provider=args.decider)
     if worst.usd > args.max_usd:
         sys.exit(f"estimated up to ${worst.usd:.2f} for {worst.asked} questions; pass --max-usd to allow it")
 
-    result = score_labels(items, labels, vectors, label_vectors, Jev(), DiskCache(ws / "jev_cache.sqlite"), accept=args.accept)
+    result = score_labels(items, labels, vectors, label_vectors, Jev(provider=args.decider), DiskCache(ws / "jev_cache.sqlite"), accept=args.accept)
     if not args.sample:
         write_jsonl(ws / "assignments.jsonl", [
             {"id": a.item_id, "primary": a.primary, "secondary": a.secondary, "others": a.others, "doubtful": a.doubtful}
@@ -285,6 +285,8 @@ def main(argv=None):
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--accept", type=float, default=ACCEPT)
     p.add_argument("--max-usd", type=float, default=MAX_USD)
+    p.add_argument("--decider", choices=list(PROVIDERS), default=DEFAULT_PROVIDER,
+                   help="decision API: typesafe (Jev), gemini (Gemini Decisions) or openai (OpenAI Decisions)")
 
     p = command("export", cmd_export)
     p.add_argument("-o", "--output")
