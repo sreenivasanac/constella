@@ -1,0 +1,546 @@
+{
+ "typesafe/item": {
+  "bodies": [
+   {
+    "model": "jev-1.14.0",
+    "state": "a cat — naps",
+    "questions": {
+     "q0": {
+      "type": "noul",
+      "instructions": "Is this about cats?"
+     },
+     "q1": {
+      "type": "noul",
+      "instructions": "Is this about dogs?",
+      "criteria": {
+       "true": "It is.",
+       "false": "It is not."
+      }
+     },
+     "q2": {
+      "type": "score",
+      "instructions": "How good?",
+      "criteria": [
+       "bad",
+       "ok",
+       "good"
+      ]
+     }
+    }
+   },
+   {
+    "model": "jev-1.14.0",
+    "state": "a dog",
+    "questions": {
+     "q0": {
+      "type": "noul",
+      "instructions": "Is this about cats?"
+     },
+     "q1": {
+      "type": "noul",
+      "instructions": "Is this about dogs?",
+      "criteria": {
+       "true": "It is.",
+       "false": "It is not."
+      }
+     },
+     "q2": {
+      "type": "score",
+      "instructions": "How good?",
+      "criteria": [
+       "bad",
+       "ok",
+       "good"
+      ]
+     }
+    }
+   }
+  ],
+  "estimate_tokens": 696
+ },
+ "typesafe/question": {
+  "bodies": [
+   {
+    "model": "jev-1.14.0",
+    "state": "Is this about cats?",
+    "questions": {
+     "q0": {
+      "type": "noul",
+      "instructions": {
+       "statement": "The answer to the question in the state is yes for this item.",
+       "item": "a cat — naps"
+      }
+     },
+     "q1": {
+      "type": "noul",
+      "instructions": {
+       "statement": "The answer to the question in the state is yes for this item.",
+       "item": "a dog"
+      }
+     }
+    }
+   },
+   {
+    "model": "jev-1.14.0",
+    "state": {
+     "question": "Is this about dogs?",
+     "yes_means": "It is.",
+     "no_means": "It is not."
+    },
+    "questions": {
+     "q0": {
+      "type": "noul",
+      "instructions": {
+       "statement": "The answer to the question in the state is yes for this item.",
+       "item": "a cat — naps"
+      }
+     },
+     "q1": {
+      "type": "noul",
+      "instructions": {
+       "statement": "The answer to the question in the state is yes for this item.",
+       "item": "a dog"
+      }
+     }
+    }
+   },
+   {
+    "model": "jev-1.14.0",
+    "state": "How good?",
+    "questions": {
+     "q0": {
+      "type": "score",
+      "instructions": {
+       "task": "Rate this item on the question in the state.",
+       "item": "a cat — naps"
+      },
+      "criteria": [
+       "bad",
+       "ok",
+       "good"
+      ]
+     },
+     "q1": {
+      "type": "score",
+      "instructions": {
+       "task": "Rate this item on the question in the state.",
+       "item": "a dog"
+      },
+      "criteria": [
+       "bad",
+       "ok",
+       "good"
+      ]
+     }
+    }
+   }
+  ],
+  "estimate_tokens": 1062
+ },
+ "gemini/item": {
+  "bodies": [
+   {
+    "model": "gemini-decision-1",
+    "input": "a cat — naps",
+    "questions": {
+     "q0": {
+      "type": "noul",
+      "instructions": "Is this about cats?"
+     },
+     "q1": {
+      "type": "noul",
+      "instructions": "Is this about dogs?",
+      "criteria": {
+       "true_description": "It is.",
+       "false_description": "It is not."
+      }
+     },
+     "q2": {
+      "type": "score",
+      "instructions": "How good?",
+      "criteria": [
+       "bad",
+       "ok",
+       "good"
+      ]
+     }
+    }
+   },
+   {
+    "model": "gemini-decision-1",
+    "input": "a dog",
+    "questions": {
+     "q0": {
+      "type": "noul",
+      "instructions": "Is this about cats?"
+     },
+     "q1": {
+      "type": "noul",
+      "instructions": "Is this about dogs?",
+      "criteria": {
+       "true_description": "It is.",
+       "false_description": "It is not."
+      }
+     },
+     "q2": {
+      "type": "score",
+      "instructions": "How good?",
+      "criteria": [
+       "bad",
+       "ok",
+       "good"
+      ]
+     }
+    }
+   }
+  ],
+  "estimate_tokens": 454
+ },
+ "gemini/question": {
+  "bodies": [
+   {
+    "model": "gemini-decision-1",
+    "input": "Check: Is this about cats?",
+    "questions": {
+     "q0": {
+      "type": "noul",
+      "instructions": "Does the check in the input hold for this item?\nItem: a cat — naps"
+     },
+     "q1": {
+      "type": "noul",
+      "instructions": "Does the check in the input hold for this item?\nItem: a dog"
+     }
+    }
+   },
+   {
+    "model": "gemini-decision-1",
+    "input": "Check: Is this about dogs?",
+    "questions": {
+     "q0": {
+      "type": "noul",
+      "instructions": "Does the check in the input hold for this item?\nItem: a cat — naps",
+      "criteria": {
+       "true_description": "It is.",
+       "false_description": "It is not."
+      }
+     },
+     "q1": {
+      "type": "noul",
+      "instructions": "Does the check in the input hold for this item?\nItem: a dog",
+      "criteria": {
+       "true_description": "It is.",
+       "false_description": "It is not."
+      }
+     }
+    }
+   },
+   {
+    "model": "gemini-decision-1",
+    "input": "Question: How good?",
+    "questions": {
+     "q0": {
+      "type": "score",
+      "instructions": "Rate this item on the question in the input.\nItem: a cat — naps",
+      "criteria": [
+       "bad",
+       "ok",
+       "good"
+      ]
+     },
+     "q1": {
+      "type": "score",
+      "instructions": "Rate this item on the question in the input.\nItem: a dog",
+      "criteria": [
+       "bad",
+       "ok",
+       "good"
+      ]
+     }
+    }
+   }
+  ],
+  "estimate_tokens": 580
+ },
+ "openai/item": {
+  "bodies": [
+   {
+    "model": "gpt-6-luna",
+    "input": "a cat — naps",
+    "questions": [
+     {
+      "type": "predicate",
+      "name": "q0",
+      "instructions": "Is this statement true of the input? Is this about cats?"
+     },
+     {
+      "type": "predicate",
+      "name": "q1",
+      "instructions": "Is this statement true of the input? Is this about dogs?\nYes means: It is.\nNo means: It is not."
+     },
+     {
+      "type": "score",
+      "name": "q2",
+      "instructions": "How good?",
+      "levels": [
+       {
+        "label": "bad"
+       },
+       {
+        "label": "ok"
+       },
+       {
+        "label": "good"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "model": "gpt-6-luna",
+    "input": "a dog",
+    "questions": [
+     {
+      "type": "predicate",
+      "name": "q0",
+      "instructions": "Is this statement true of the input? Is this about cats?"
+     },
+     {
+      "type": "predicate",
+      "name": "q1",
+      "instructions": "Is this statement true of the input? Is this about dogs?\nYes means: It is.\nNo means: It is not."
+     },
+     {
+      "type": "score",
+      "name": "q2",
+      "instructions": "How good?",
+      "levels": [
+       {
+        "label": "bad"
+       },
+       {
+        "label": "ok"
+       },
+       {
+        "label": "good"
+       }
+      ]
+     }
+    ]
+   }
+  ],
+  "estimate_tokens": 1008
+ },
+ "openai/question": {
+  "bodies": [
+   {
+    "model": "gpt-6-luna",
+    "input": "Check: Is this about cats?",
+    "questions": [
+     {
+      "type": "predicate",
+      "name": "q0",
+      "instructions": "Does the check in the input hold for this item?\nItem: a cat — naps"
+     },
+     {
+      "type": "predicate",
+      "name": "q1",
+      "instructions": "Does the check in the input hold for this item?\nItem: a dog"
+     }
+    ]
+   },
+   {
+    "model": "gpt-6-luna",
+    "input": "Check: Is this about dogs?",
+    "questions": [
+     {
+      "type": "predicate",
+      "name": "q0",
+      "instructions": "Does the check in the input hold for this item?\nItem: a cat — naps\nYes means: It is.\nNo means: It is not."
+     },
+     {
+      "type": "predicate",
+      "name": "q1",
+      "instructions": "Does the check in the input hold for this item?\nItem: a dog\nYes means: It is.\nNo means: It is not."
+     }
+    ]
+   },
+   {
+    "model": "gpt-6-luna",
+    "input": "Question: How good?",
+    "questions": [
+     {
+      "type": "score",
+      "name": "q0",
+      "instructions": "Rate this item on the question in the input.\nItem: a cat — naps",
+      "levels": [
+       {
+        "label": "bad"
+       },
+       {
+        "label": "ok"
+       },
+       {
+        "label": "good"
+       }
+      ]
+     },
+     {
+      "type": "score",
+      "name": "q1",
+      "instructions": "Rate this item on the question in the input.\nItem: a dog",
+      "levels": [
+       {
+        "label": "bad"
+       },
+       {
+        "label": "ok"
+       },
+       {
+        "label": "good"
+       }
+      ]
+     }
+    ]
+   }
+  ],
+  "estimate_tokens": 1096
+ },
+ "fastino/item": {
+  "bodies": [
+   {
+    "model": "fastino/GLiDE",
+    "state": "a cat — naps",
+    "questions": {
+     "q0": {
+      "type": "noul",
+      "instructions": "Is this about cats?"
+     },
+     "q1": {
+      "type": "noul",
+      "instructions": "Is this about dogs?",
+      "criteria": {
+       "true": "It is.",
+       "false": "It is not."
+      }
+     },
+     "q2": {
+      "type": "score",
+      "instructions": "How good?",
+      "criteria": [
+       "bad",
+       "ok",
+       "good"
+      ]
+     }
+    }
+   },
+   {
+    "model": "fastino/GLiDE",
+    "state": "a dog",
+    "questions": {
+     "q0": {
+      "type": "noul",
+      "instructions": "Is this about cats?"
+     },
+     "q1": {
+      "type": "noul",
+      "instructions": "Is this about dogs?",
+      "criteria": {
+       "true": "It is.",
+       "false": "It is not."
+      }
+     },
+     "q2": {
+      "type": "score",
+      "instructions": "How good?",
+      "criteria": [
+       "bad",
+       "ok",
+       "good"
+      ]
+     }
+    }
+   }
+  ],
+  "estimate_tokens": 458
+ },
+ "fastino/question": {
+  "bodies": [
+   {
+    "model": "fastino/GLiDE",
+    "state": "Is this about cats?",
+    "questions": {
+     "q0": {
+      "type": "noul",
+      "instructions": {
+       "statement": "The answer to the question in the state is yes for this item.",
+       "item": "a cat — naps"
+      }
+     },
+     "q1": {
+      "type": "noul",
+      "instructions": {
+       "statement": "The answer to the question in the state is yes for this item.",
+       "item": "a dog"
+      }
+     }
+    }
+   },
+   {
+    "model": "fastino/GLiDE",
+    "state": {
+     "question": "Is this about dogs?",
+     "yes_means": "It is.",
+     "no_means": "It is not."
+    },
+    "questions": {
+     "q0": {
+      "type": "noul",
+      "instructions": {
+       "statement": "The answer to the question in the state is yes for this item.",
+       "item": "a cat — naps"
+      }
+     },
+     "q1": {
+      "type": "noul",
+      "instructions": {
+       "statement": "The answer to the question in the state is yes for this item.",
+       "item": "a dog"
+      }
+     }
+    }
+   },
+   {
+    "model": "fastino/GLiDE",
+    "state": "How good?",
+    "questions": {
+     "q0": {
+      "type": "score",
+      "instructions": {
+       "task": "Rate this item on the question in the state.",
+       "item": "a cat — naps"
+      },
+      "criteria": [
+       "bad",
+       "ok",
+       "good"
+      ]
+     },
+     "q1": {
+      "type": "score",
+      "instructions": {
+       "task": "Rate this item on the question in the state.",
+       "item": "a dog"
+      },
+      "criteria": [
+       "bad",
+       "ok",
+       "good"
+      ]
+     }
+    }
+   }
+  ],
+  "estimate_tokens": 564
+ }
+}
