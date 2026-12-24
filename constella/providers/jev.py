@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import ipaddress
 import json
 import os
 import random
@@ -20,10 +19,10 @@ import threading
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal
-from urllib.parse import urlsplit
 
 import httpx
 
+from constella._local import is_loopback_url
 from constella.core.models import MAX_CHOICE_OPTIONS, NONE_CHOICE_KEY
 from constella.providers.cache import Answer, ScoreCache, call, is_async
 
@@ -414,11 +413,7 @@ class Jev:
     @property
     def is_local(self) -> bool:
         """True when the text never leaves this computer, so sensitive items may be asked about."""
-        host = urlsplit(self.url).hostname or ""
-        try:
-            return ipaddress.ip_address(host).is_loopback
-        except ValueError:
-            return host == "localhost"
+        return is_loopback_url(self.url)
 
     async def _post(self, client: httpx.AsyncClient, state, questions: dict) -> dict:
         """One request with retries. Waits as long as Retry-After says, else doubles the wait with jitter."""

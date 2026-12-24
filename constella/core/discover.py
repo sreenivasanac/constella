@@ -15,7 +15,7 @@ import numpy as np
 
 from constella.core.groups import Group, nearest_groups, normalise
 from constella.core.models import Criterion, Item
-from constella.core.text import scoring_text
+from constella.core.text import evidence_lines, scoring_text
 
 CHARS_PER_TOKEN = 4
 CARDS_MAX_TOKENS = 4000
@@ -209,9 +209,8 @@ def grep(items: Sequence[Item], pattern: str, *, regex: bool = False, ignore_cas
     find = re.compile(pattern if regex else re.escape(pattern), re.I if ignore_case else 0)
     hits = []
     for item in items:
-        evidence = item.meta.get("evidence") or ()
-        evidence = [evidence] if isinstance(evidence, str) else evidence
-        for name, text in (("title", item.title or ""), ("text", item.text), ("evidence", "\n".join(map(str, (*evidence, item.meta.get("agent_note") or ""))))):
+        evidence = "\n".join((*evidence_lines(item), str(item.meta.get("agent_note") or "")))
+        for name, text in (("title", item.title or ""), ("text", item.text), ("evidence", evidence)):
             m = find.search(text)
             if m:
                 start, end = max(0, m.start() - SNIPPET_CHARS), min(len(text), m.start() + SNIPPET_CHARS)

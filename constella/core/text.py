@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Mapping
 from dataclasses import replace
 
 from constella.core.models import Item
@@ -16,14 +17,20 @@ def _one_line(value) -> str:
     return " ".join(str(value).split())
 
 
+def evidence_lines(item: Item) -> list[str]:
+    """The item's evidence, one entry per line. ``meta["evidence"]`` is a string, a list, or {source: lines},
+    which is what ``constella.enrich.with_evidence`` writes so that each source can be refreshed on its own."""
+    held = item.meta.get("evidence") or ()
+    groups = held.values() if isinstance(held, Mapping) else (held,)
+    lines = [line for g in groups for line in ((g,) if isinstance(g, str) else g)]
+    return [text for line in lines if (text := _one_line(line))]
+
+
 def evidence_text(item: Item, limit: int = EVIDENCE_CHARS) -> str:
     """What was learned about the item after it was saved: fetched or generated lines, then the agent's note.
     A long list of lines is cut before the note is."""
     note = _one_line(item.meta.get("agent_note") or "")[: min(NOTE_CHARS, limit)]
-    lines = item.meta.get("evidence") or ()
-    if isinstance(lines, str):
-        lines = (lines,)
-    evidence = "\n".join(filter(None, map(_one_line, lines)))[: max(0, limit - len(note) - bool(note))]
+    evidence = "\n".join(evidence_lines(item))[: max(0, limit - len(note) - bool(note))]
     return "\n".join(filter(None, (evidence, note)))
 
 
