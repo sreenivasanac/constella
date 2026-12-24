@@ -156,10 +156,9 @@ function writeFragment() {
 }
 
 const over = () => trace.ended ? (trace.run_status === "failed" ? "failed" : "done") : Date.now() - Date.parse(trace.last) > QUIET_MS ? "lost" : "running";
-const statusOf = (step) => step.status;
 function matches(step) {
   if (view.tool && step.tool !== view.tool) return false;
-  if (view.status && statusOf(step) !== view.status) return false;
+  if (view.status && step.status !== view.status) return false;
   if (!view.q) return true;
   const ids = step.item_ids || [];
   return [step.reason, step.tool, step.error, ...ids].some((t) => String(t || "").toLowerCase().includes(view.q.toLowerCase()));

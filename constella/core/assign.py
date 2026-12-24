@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Iterable, Mapping, Sequence, Set
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -105,7 +105,7 @@ def _human(decisions: Iterable[HumanDecision], taxonomy: Taxonomy) -> _Human:
             if live not in (taxonomy.tree.by_id if d.target_kind == "category" else taxonomy.values):
                 raise ValueError(f"item {d.item_id!r} has a decision about {target!r}, which is not a {d.target_kind}")
             if live != target:
-                d = HumanDecision(d.item_id, d.target_kind, live, d.facet_stable_id, d.decision, d.role, None, d.updated_at)
+                d = replace(d, target_stable_id=live)
         followed.append(d)
         position[id(d)] = n
     latest = lambda d: (d.when, position[id(d)])  # noqa: E731

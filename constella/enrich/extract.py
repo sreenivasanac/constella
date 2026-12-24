@@ -23,7 +23,7 @@ BLOCKED_TITLE = re.compile(
     r"|(sign in|log in|login)\s*($|[-|:–—]|to |or |with ))", re.I)
 
 META = {
-    "description": "meta_description", "og:title": "og_title", "og:description": "og_description", "og:site_name": "site_name",
+    "description": "meta_description", "og:title": "og_title", "og:description": "og_description",
     "twitter:title": "twitter_title", "twitter:description": "twitter_description",
 }
 SKIP_INSIDE = {"template", "svg", "nav", "header", "footer", "aside", "form"}
@@ -47,7 +47,6 @@ class PageSignals:
     twitter_description: str | None = None
     jsonld_description: str | None = None
     first_p: str | None = None
-    site_name: str | None = None
 
     def first(self, order: tuple[str, ...]) -> str | None:
         return next((value for name in order if (value := getattr(self, name))), None)

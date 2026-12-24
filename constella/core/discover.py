@@ -15,7 +15,7 @@ import numpy as np
 
 from constella.core.groups import Group, nearest_groups, normalise
 from constella.core.models import Criterion, Item
-from constella.core.text import evidence_lines, scoring_text
+from constella.core.text import evidence_lines, one_line, scoring_text
 
 CHARS_PER_TOKEN = 4
 CARDS_MAX_TOKENS = 4000
@@ -29,10 +29,6 @@ MAX_DUPLICATES = 10_000
 
 URL = re.compile(r"https?://\S+|www\.\S+")
 WORD = r"(?u)\b[^\W\d_][\w'-]+\b"  # starts with a letter, so counts and ids are not terms
-
-
-def _flat(text: str) -> str:
-    return " ".join(text.split())
 
 
 def _by_id(items: Sequence[Item]) -> dict[str, Item]:
@@ -115,7 +111,7 @@ def sample_line(item: Item, fields: Sequence[str] = (), chars: int = LINE_CHARS)
     if item.sensitive:
         return "(sensitive item, text withheld)"
     tags = "|".join(v for f in fields for v in _meta_values(item, f)[:1])
-    text = _flat(scoring_text(item))[:chars]
+    text = one_line(scoring_text(item))[:chars]
     return f"[{tags}] {text}" if tags else text
 
 
@@ -216,7 +212,7 @@ def grep(items: Sequence[Item], pattern: str, *, regex: bool = False, ignore_cas
             m = find.search(text)
             if m:
                 start, end = max(0, m.start() - SNIPPET_CHARS), min(len(text), m.start() + SNIPPET_CHARS)
-                hits.append(Hit(item.id, name, None if item.sensitive else _flat(text[start:end])))
+                hits.append(Hit(item.id, name, None if item.sensitive else one_line(text[start:end])))
                 break
     return hits
 
@@ -275,7 +271,7 @@ def near_dupes(
     Items already in a set count once in the vector comparison. At most ``limit`` pairs are returned, with a warning.
     """
     out, repeats = [], set()
-    for reason, key_of in (("entity_key", lambda i: i.entity_key), ("text", lambda i: _flat(f"{i.title or ''} {i.text}").casefold())):
+    for reason, key_of in (("entity_key", lambda i: i.entity_key), ("text", lambda i: one_line(f"{i.title or ''} {i.text}").casefold())):
         sets: dict = {}
         for n, item in enumerate(items):
             key = key_of(item)

@@ -13,7 +13,7 @@ EVIDENCE_CHARS = 500  # of the 2,000: a link title and description fit, and the 
 NOTE_CHARS = 200
 
 
-def _one_line(value) -> str:
+def one_line(value) -> str:
     return " ".join(str(value).split())
 
 
@@ -23,13 +23,13 @@ def evidence_lines(item: Item) -> list[str]:
     held = item.meta.get("evidence") or ()
     groups = held.values() if isinstance(held, Mapping) else (held,)
     lines = [line for g in groups for line in ((g,) if isinstance(g, str) else g)]
-    return [text for line in lines if (text := _one_line(line))]
+    return [text for line in lines if (text := one_line(line))]
 
 
 def evidence_text(item: Item, limit: int = EVIDENCE_CHARS) -> str:
     """What was learned about the item after it was saved: fetched or generated lines, then the agent's note.
     A long list of lines is cut before the note is."""
-    note = _one_line(item.meta.get("agent_note") or "")[: min(NOTE_CHARS, limit)]
+    note = one_line(item.meta.get("agent_note") or "")[: min(NOTE_CHARS, limit)]
     evidence = "\n".join(evidence_lines(item))[: max(0, limit - len(note) - bool(note))]
     return "\n".join(filter(None, (evidence, note)))
 

@@ -50,7 +50,7 @@ def tree_hints(assignments: Mapping[str, Assignment], taxonomy: Taxonomy) -> dic
 
 def diagnose(assignments: Mapping[str, Assignment], taxonomy: Taxonomy) -> dict:
     """Counts by outcome, source and facet value, the categories that most often just miss, and ``tree_hints``."""
-    values = Counter({sid: 0 for sid in taxonomy.values})
+    values = Counter(dict.fromkeys(taxonomy.values, 0))
     held = (taxonomy.resolve(m.facet_value_stable_id) for a in assignments.values() for ms in a.facets.values() for m in ms)
     values.update(sid for sid in held if sid in taxonomy.values)  # an assignment may be older than a merge or a delete
     found = Counter(a.derived_disposition for a in assignments.values())

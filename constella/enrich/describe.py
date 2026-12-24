@@ -20,7 +20,7 @@ import httpx
 from constella._local import is_loopback_url
 from constella._sync import run as _run
 from constella.core.models import Item
-from constella.core.text import NOTE_CHARS, scoring_text, with_hashes
+from constella.core.text import NOTE_CHARS, one_line, scoring_text, with_hashes
 
 BATCH_SIZE = 10  # items per request; Phase 2 measures 5, 10, 20 and 40
 LINE_CHARS = 200
@@ -46,7 +46,7 @@ def with_evidence(item: Item, lines: Iterable[str | None], source: str = "link")
     held = item.meta.get("evidence") or {}
     if not isinstance(held, Mapping):
         held = {"given": [held] if isinstance(held, str) else list(held)}
-    lines = [" ".join(line.split()) for line in lines if line and line.strip()]
+    lines = [one_line(line) for line in lines if line and line.strip()]
     evidence = {k: v for k, v in held.items() if k != source} | ({source: lines} if lines else {})
     meta = {k: v for k, v in item.meta.items() if k != "evidence"} | ({"evidence": evidence} if evidence else {})
     return with_hashes(replace(item, meta=meta))
@@ -54,7 +54,7 @@ def with_evidence(item: Item, lines: Iterable[str | None], source: str = "link")
 
 def annotate(item: Item, note: str | None) -> Item:
     """The item with an agent's own one-line note, replacing any earlier one. An empty note removes it."""
-    note = " ".join((note or "").split())
+    note = one_line(note or "")
     if len(note) > NOTE_CHARS:
         raise ValueError(f"a note is one line of at most {NOTE_CHARS} characters, not {len(note)}")
     meta = {k: v for k, v in item.meta.items() if k != "agent_note"} | ({"agent_note": note} if note else {})
@@ -130,7 +130,7 @@ def _parse(content, count: int) -> dict[int, str]:
     out = {}
     for n, line in pairs:
         if str(n).isdecimal() and 1 <= int(n) <= count and isinstance(line, str) and line.strip():
-            out[int(n) - 1] = " ".join(line.split())[:LINE_CHARS]
+            out[int(n) - 1] = one_line(line)[:LINE_CHARS]
     return out
 
 
@@ -180,9 +180,9 @@ async def describe_async(
     owners: dict[str, list[str]] = {}  # cache key -> the items with that text; identical texts are paid for once
     texts: dict[str, str] = {}
     for item in items:
-        text = _source_text(item)
-        if (item.sensitive and not local):
+        if item.sensitive and not local:
             continue
+        text = _source_text(item)
         if not text.strip():
             run.skipped_ids.append(item.id)
             continue
@@ -217,7 +217,8 @@ async def describe_async(
     async def send(batch: list[str], body: dict) -> None:
         nonlocal reserved
         async with gate:
-            most = cost(*worst(body))
+            most_in, most_out = worst(body)
+            most = cost(most_in, most_out)
             if run.usd + reserved + most > max_usd:
                 run.unsent_ids += [i for k in batch for i in owners[k]]
                 return
@@ -230,8 +231,7 @@ async def describe_async(
                 return
             finally:
                 reserved -= most
-            guess_in, guess_out = worst(body)
-            tokens = _count(data, "prompt_tokens", guess_in), _count(data, "completion_tokens", guess_out)
+            tokens = _count(data, "prompt_tokens", most_in), _count(data, "completion_tokens", most_out)
             run.requests += 1
             run.input_tokens += tokens[0]
             run.output_tokens += tokens[1]

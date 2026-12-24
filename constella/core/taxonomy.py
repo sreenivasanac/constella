@@ -134,6 +134,10 @@ class Taxonomy:
     def _with_facet(self, facet: Facet) -> list[Facet]:
         return [facet if f.stable_id == facet.stable_id else f for f in self.facets]
 
+    def _without_value(self, value: FacetValue) -> list[Facet]:
+        owner = self.facet(value.facet_stable_id)
+        return self._with_facet(replace(owner, values=tuple(v for v in owner.values if v is not value)))
+
     def add(self, *nodes: Node) -> Taxonomy:
         """Add categories, facets and facet values together; a child may come before its parent."""
         categories = list(self.tree.categories)
@@ -210,8 +214,7 @@ class Taxonomy:
 
             edited = self._with(categories=[reparent(c) for c in self.tree.categories if c.stable_id != stable_id], retired=[gone])
         elif isinstance(node, FacetValue):
-            owner = self.facet(node.facet_stable_id)
-            edited = self._with(facets=self._with_facet(replace(owner, values=tuple(v for v in owner.values if v.stable_id != stable_id))), retired=[gone])
+            edited = self._with(facets=self._without_value(node), retired=[gone])
         else:
             joined = replace(survivor, values=(*survivor.values, *(replace(v, facet_stable_id=into) for v in node.values)))
             edited = self._with(facets=[f for f in self._with_facet(joined) if f.stable_id != stable_id], retired=[gone])
@@ -282,8 +285,7 @@ class Taxonomy:
         elif isinstance(node, Facet):
             edited = self._with(facets=[f for f in self.facets if f.stable_id != stable_id], retired=retired)
         else:
-            owner = self.facet(node.facet_stable_id)
-            edited = self._with(facets=self._with_facet(replace(owner, values=tuple(v for v in owner.values if v.stable_id != stable_id))), retired=retired)
+            edited = self._with(facets=self._without_value(node), retired=retired)
         return TaxonomyEdit(edited, decisions)
 
     # --- projections for scorers ---
