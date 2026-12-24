@@ -255,6 +255,7 @@ function message(text, action, act) {
   if (action) { const b = make("button", "plain", action); b.type = "button"; b.addEventListener("click", act); box.append(b); }
 }
 function skeleton() {
+  $("filters").hidden = true;
   $("steps").className = "skeleton";
   $("steps").setAttribute("aria-label", "Loading steps");
   for (let n = 0; n < 6; n++) {

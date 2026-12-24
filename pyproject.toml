@@ -27,9 +27,14 @@ viz = ["umap-learn>=0.5.5", "matplotlib>=3.7"]  # only for `constella render`
 constella = "constella.cli:main"
 
 [dependency-groups]
+browser = [
+    "playwright>=1.55",  # only for tests/trace/test_page.py, which is skipped without it
+]
 dev = [
     "hypothesis>=6.177.3",
     "pytest>=7.4",
+    "ruff>=0.14",
+    "vulture>=2.14",
 ]
 
 [tool.setuptools.packages.find]
@@ -41,3 +46,14 @@ include = ["constella*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F"]
+
+[tool.ruff.lint.per-file-ignores]
+"experiments/*" = ["E402"]  # scripts that set environment variables before they import numpy
+
+[tool.vulture]
+paths = ["constella", "tests"]
+# called by a base class or a framework, or fields that a host reads
+ignore_names = ["error_type", "exc", "max_bytes", "embedding_hash", "origin", "color", "output_tokens", "connect_unix_socket", "start_tls", "get_extra_info", "do_GET", "do_POST", "log_message", "no_network", "no_token"]

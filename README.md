@@ -149,6 +149,8 @@ experiments/          scripts behind agentic_development_docs/experiments
 tests/                uv run pytest (offline)
 ```
 
+`uv run ruff check constella tests experiments` and `uv run vulture` look for mistakes and dead code. The browser tests of the trace page are skipped unless you run `uv run --group browser playwright install chromium-headless-shell` and then `uv run --group browser pytest tests/trace/test_page.py`.
+
 The design is in `agentic_development_docs/project_design_plan/design_plan_v14.md`. Leiden was chosen over K-means after a comparison on 7,988 real items, in `agentic_development_docs/experiments/phase1a_clustering_bakeoff.md`.
 
 Nothing is deployed: this is a library.

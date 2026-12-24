@@ -199,7 +199,8 @@ def test_fastino_sends_the_system_one_shape_and_reads_its_weighted_score():
     calls = []
 
     def handle(request):
-        body = json.loads(request.content); calls.append((dict(request.headers), body))
+        body = json.loads(request.content)
+        calls.append((dict(request.headers), body))
         ans = {k: {"type": "score", "score": 2, "expected_level": 1.5, "confidence": 0.4, "probabilities": {"0": 0.1, "1": 0.3, "2": 0.6}}
                if q["type"] == "score" else {"type": "noul", "noul": 0.9} for k, q in body["questions"].items()}
         return httpx.Response(200, json={"model": "glide", "answers": ans, "usage": {"input_tokens": 1000, "output_tokens": 0}})
