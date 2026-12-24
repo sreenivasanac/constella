@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="__CONTENT_SECURITY_POLICY__">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Run trace</title>
+<link rel="icon" href="data:,">
+<style>
+:root {
+  color-scheme: light dark;
+  --surface: light-dark(#ffffff, #17191c);
+  --surface-2: light-dark(#f3f4f6, #202327);
+  --line: light-dark(#d9dce1, #363a40);
+  --text: light-dark(#1b1e23, #e8eaed);
+  --text-2: light-dark(#565c66, #a8aeb8);
+  --accent: light-dark(#0b5cad, #8ab8f0);
+  --danger: light-dark(#b3261e, #ff9b91);
+  --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s6: 24px;
+  --columns: 76px 148px minmax(0, 1fr) 132px 84px 72px 16px;
+}
+* { box-sizing: border-box; }
+::selection { background: var(--accent); color: var(--surface); }
+body { margin: 0; background: var(--surface); color: var(--text); font: 14px/1.45 var(--sans); accent-color: var(--accent); }
+main { max-width: 1240px; margin: 0 auto; padding: var(--s6) var(--s6) 64px; }
+[hidden] { display: none !important; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+header { display: flex; flex-wrap: wrap; gap: var(--s3) var(--s6); align-items: baseline; margin-bottom: var(--s6); }
+h1 { flex: 1 1 320px; min-width: 0; margin: 0; font-size: 20px; line-height: 1.3; font-weight: 600; overflow-wrap: anywhere; }
+header p { margin: 0; font-size: 16px; font-variant-numeric: tabular-nums; }
+.filters { display: flex; flex-wrap: wrap; gap: var(--s3); align-items: end; margin-bottom: var(--s4); }
+.filters label { display: grid; gap: var(--s1); font-size: 13px; color: var(--text-2); }
+.filters label.search { flex: 1 1 220px; max-width: 420px; }
+select, input, .plain { height: 36px; padding: 0 var(--s3); border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--text); font: inherit; }
+select, input { width: 100%; min-width: 132px; }
+input::placeholder { color: var(--text-2); }
+select:hover, input:hover, .plain:hover { border-color: var(--text-2); }
+.plain { cursor: pointer; }
+.notice { display: flex; flex-wrap: wrap; gap: var(--s2) var(--s4); align-items: center; padding: var(--s3) var(--s4); margin-bottom: var(--s4); border-radius: 6px; background: var(--surface-2); }
+.notice p { margin: 0; flex: 1 1 240px; }
+.failed { color: var(--danger); font-weight: 600; }
+.head { display: grid; grid-template-columns: var(--columns); gap: var(--s4); padding: 0 var(--s2) var(--s2); border-bottom: 1px solid var(--line); font-size: 13px; color: var(--text-2); }
+ol { list-style: none; margin: 0; padding: 0; }
+li { border-bottom: 1px solid var(--line); }
+.row { display: grid; grid-template-columns: var(--columns); gap: var(--s4); align-items: baseline; width: 100%; min-height: 44px; padding: var(--s3) var(--s2); border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.row:hover { background: var(--surface-2); }
+.row:focus-visible { outline-offset: -2px; }
+.row > span { min-width: 0; overflow-wrap: anywhere; }
+.time, .number, .tool { font-family: var(--mono); font-size: 13px; }
+.head .number { font-family: inherit; }
+.time { color: var(--text-2); }
+.number { text-align: right; white-space: nowrap; }
+.cue { align-self: center; width: 16px; height: 16px; color: var(--text-2); }
+.cue svg { display: block; transition: transform 150ms ease-out; }
+[aria-expanded="true"] .cue svg { transform: rotate(90deg); }
+.detail { display: grid; gap: var(--s4); padding: var(--s2) var(--s2) var(--s6) calc(76px + var(--s2) + var(--s4)); }
+.detail h2 { margin: 0 0 var(--s1); font-size: 13px; font-weight: 600; }
+.detail p { margin: 0; }
+dl { display: grid; grid-template-columns: minmax(120px, max-content) minmax(0, 1fr); gap: var(--s1) var(--s4); margin: 0; }
+dt { color: var(--text-2); overflow-wrap: anywhere; }
+dd { margin: 0; font-family: var(--mono); font-size: 13px; overflow-wrap: anywhere; }
+dd.said { font-family: inherit; font-size: inherit; }
+.ids { font-family: var(--mono); font-size: 13px; overflow-wrap: anywhere; }
+.message { padding: 48px var(--s2); color: var(--text-2); }
+.message p { margin: 0 0 var(--s3); font-size: 16px; color: var(--text); }
+.ghost { display: block; height: 14px; border-radius: 4px; background: var(--surface-2); }
+.skeleton .row { cursor: default; }
+@media (max-width: 759px) {
+  main { padding: var(--s4) var(--s4) 48px; }
+  .head { display: none; }
+  .filters label { flex: 1 1 40%; }
+  .filters label.search { flex-basis: 100%; max-width: none; }
+  select, input, .plain { height: 44px; font-size: 16px; }
+  ol { border-top: 1px solid var(--line); }
+  .row { grid-template-columns: minmax(0, 1fr) auto 16px; gap: var(--s1) var(--s3); padding: var(--s3) 0; }
+  .row .time, .row .items, .row .duration { display: none; }
+  .row .tool { order: 1; } .row .spend { order: 2; } .row .cue { order: 3; } .row .reason { order: 4; grid-column: 1 / -1; }
+  .detail { padding: var(--s2) 0 var(--s4); }
+}
+@media (min-width: 760px) { .small-only { display: none; } }
+@media (prefers-reduced-motion: reduce) { .cue svg { transition: none; } }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1 id="run">Run trace</h1>
+    <p id="state"></p>
+    <p id="total"></p>
+  </header>
+  <div id="notices" role="status"></div>
+  <form class="filters" id="filters">
+    <label>Tool<select id="tool"><option value="">All tools</option></select></label>
+    <label>Status<select id="status"><option value="">Any status</option><option value="done">Done</option><option value="running">Running</option><option value="failed">Failed</option></select></label>
+    <label class="search">Find in reasons and ids<input id="q" type="search" autocomplete="off" spellcheck="false"></label>
+  </form>
+  <div class="head" id="head" aria-hidden="true"><span>Time</span><span>Tool</span><span>Reason</span><span class="number">Items in, out</span><span class="number">Spend</span><span class="number">Took</span><span></span></div>
+  <ol id="steps"></ol>
+  <div id="message" class="message" hidden></div>
+</main>
+<script type="application/json" id="data">__TRACE_DATA__</script>
+<script>
+"use strict";
+const POLL_MS = 2000, QUIET_MS = 5 * 60 * 1000;
+const $ = (id) => document.getElementById(id);
+const live = $("data").textContent.trim() === "null";
+let trace = live ? null : JSON.parse($("data").textContent);
+let unreachable = false, timer = 0, asking = false;
+const rows = new Map(); // sequence number -> its elements, so a step is never drawn twice
+const view = readFragment();
+
+function make(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+function chevron() {
+  const ns = "http://www.w3.org/2000/svg", svg = document.createElementNS(ns, "svg"), path = document.createElementNS(ns, "path");
+  for (const [k, v] of Object.entries({ viewBox: "0 0 16 16", width: 16, height: 16, fill: "none", stroke: "currentColor", "stroke-width": 1.5, "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" })) svg.setAttribute(k, v);
+  path.setAttribute("d", "M6 3.5 10.5 8 6 12.5");
+  svg.append(path);
+  return svg;
+}
+// Assigning the same text again would drop a reader's selection and make a screen reader repeat it.
+const put = (node, text) => { if (node.textContent !== text) node.textContent = text; };
+
+const clock = (iso, seconds) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: seconds ? "2-digit" : undefined, hour12: false });
+const money = (usd) => usd === 0 ? "$0" : usd < 0.0001 ? "<$0.0001" : "$" + usd.toFixed(usd < 1 ? 4 : 2);
+const number = (n) => typeof n === "number" ? n.toLocaleString() : "";
+function duration(ms) {
+  if (typeof ms !== "number") return "";
+  if (ms < 1000) return ms + " ms";
+  if (ms < 60000) return (ms / 1000).toFixed(1) + " s";
+  return Math.floor(ms / 60000) + " min " + Math.round(ms % 60000 / 1000) + " s";
+}
+function plain(value) {
+  if (value === null) return "none";
+  if (Array.isArray(value)) return value.map(plain).join(", ");
+  if (typeof value !== "object") return typeof value === "number" ? value.toLocaleString(undefined, { maximumFractionDigits: 6 }) : String(value);
+  if ("chars" in value && "hash" in value) return "text of " + number(value.chars) + " characters, not kept (" + value.hash + ")";
+  return Object.entries(value).map(([k, v]) => k + ": " + plain(v)).join(", ");
+}
+
+function readFragment() {
+  const f = new URLSearchParams(location.hash.slice(1));
+  return { tool: f.get("tool") || "", status: f.get("status") || "", q: f.get("q") || "", step: Number(f.get("step")) || 0 };
+}
+function writeFragment() {
+  const f = new URLSearchParams();
+  for (const [k, v] of Object.entries(view)) if (v) f.set(k, v);
+  history.replaceState(null, "", "#" + f);
+}
+
+const over = () => trace.ended ? (trace.run_status === "failed" ? "failed" : "done") : Date.now() - Date.parse(trace.last) > QUIET_MS ? "lost" : "running";
+const statusOf = (step) => step.status;
+function matches(step) {
+  if (view.tool && step.tool !== view.tool) return false;
+  if (view.status && statusOf(step) !== view.status) return false;
+  if (!view.q) return true;
+  const ids = step.item_ids || [];
+  return [step.reason, step.tool, step.error, ...ids].some((t) => String(t || "").toLowerCase().includes(view.q.toLowerCase()));
+}
+
+function newRow(step) {
+  const li = make("li"), button = make("button", "row"), detail = make("div", "detail");
+  button.type = "button";
+  detail.id = "detail-" + step.seq;
+  detail.hidden = true;
+  button.setAttribute("aria-controls", detail.id);
+  const part = {};
+  for (const [name, kind] of [["time", "time"], ["tool", "tool"], ["reason", "reason"], ["items", "number items"], ["spend", "number spend"], ["duration", "number duration"]])
+    button.append(part[name] = make("span", kind));
+  const cue = make("span", "cue");
+  cue.append(chevron());
+  button.append(cue);
+  button.addEventListener("click", () => { view.step = view.step === step.seq ? 0 : step.seq; writeFragment(); draw(); });
+  li.append(button, detail);
+  return { li, button, detail, part, drawn: "", detailFor: "" };
+}
+function fillRow(row, step) {
+  const running = step.status === "running", lost = running && over() !== "running";
+  const now = JSON.stringify(step) + lost;
+  if (row.drawn === now) return;
+  row.drawn = now;
+  row.detailFor = "";
+  const c = step.counts || {}, usd = (step.spend || {}).usd;
+  put(row.part.time, clock(step.at, true));
+  put(row.part.tool, step.tool);
+  row.part.reason.replaceChildren();
+  if (step.status === "failed") row.part.reason.append(make("span", "failed", "Failed" + (step.error ? ": " + step.error : "")), " ");
+  row.part.reason.append(step.reason || "");
+  put(row.part.items, [c.items_in, c.items_out].filter((n) => typeof n === "number").map(number).join(" → "));
+  put(row.part.spend, typeof usd === "number" ? money(usd) : "");
+  put(row.part.duration, running ? (lost ? "No result" : "Running") : duration(step.ms));
+  if (running) put(row.part.spend, matchMedia("(max-width: 759px)").matches ? (lost ? "No result" : "Running") : "");
+}
+function table(title, entries) {
+  const box = make("section"), dl = make("dl");
+  for (const [k, v] of entries) dl.append(make("dt", "", k.replaceAll("_", " ")), make("dd", "", plain(v)));
+  box.append(make("h2", "", title), dl);
+  return box;
+}
+function fillDetail(row, step) {
+  if (row.detailFor === row.drawn) return;
+  row.detailFor = row.drawn;
+  const parts = [], c = Object.entries(step.counts || {}), p = Object.entries(step.params || {}), s = Object.entries(step.spend || {});
+  const when = table("Step", [["started", clock(step.at, true)], ...(duration(step.ms) ? [["took", duration(step.ms)]] : [])]);
+  when.className = "small-only";
+  parts.push(when);
+  if (p.length) parts.push(table("Settings", p));
+  if (c.length) parts.push(table("Counts", c));
+  if (s.length) parts.push(table("Spend", s.map(([k, v]) => k === "usd" ? ["US dollars", v] : [k, v])));
+  const ids = step.item_ids || [], known = trace.snippets || {};
+  if (ids.length) {
+    const box = make("section"), told = ids.filter((id) => Object.hasOwn(known, id)), rest = ids.filter((id) => !Object.hasOwn(known, id));
+    box.append(make("h2", "", step.items_total > ids.length ? "Items (first " + ids.length + " of " + number(step.items_total) + ")" : "Items"));
+    if (told.length) {
+      const dl = make("dl");
+      for (const id of told) dl.append(make("dt", "ids", id), make("dd", "said", known[id]));
+      box.append(dl);
+    }
+    if (rest.length) box.append(make("p", "ids", rest.join("  ")));
+    parts.push(box);
+  }
+  if (parts.length === 1) parts.push(make("p", "", "Nothing else was recorded for this step."));
+  row.detail.replaceChildren(...parts);
+}
+
+function notices() {
+  const list = [];
+  if (unreachable && trace) list.push([trace.last ? "Can't reach the local server. Showing steps up to " + clock(trace.last) + "." : "Can't reach the local server.", "Retry"]);
+  if (trace && trace.bad_lines) list.push([trace.bad_lines === 1 ? "1 line of the log could not be read, so a step may be missing." : trace.bad_lines + " lines of the log could not be read, so steps may be missing."]);
+  if (trace && trace.steps.length && over() === "lost") list.push(["No end recorded. The run wrote nothing after " + clock(trace.last) + ", so it probably stopped early."]);
+  const box = $("notices"), key = JSON.stringify(list);
+  if (box.dataset.key === key) return;
+  box.dataset.key = key;
+  const hadFocus = box.contains(document.activeElement);
+  box.replaceChildren(...list.map(([text, action]) => {
+    const bar = make("div", "notice");
+    bar.append(make("p", "", text));
+    if (action) { const b = make("button", "plain", action); b.type = "button"; b.addEventListener("click", ask); bar.append(b); }
+    return bar;
+  }));
+  if (hadFocus) $("tool").focus();
+}
+function message(text, action, act) {
+  const box = $("message"), key = text + "|" + action;
+  box.hidden = !text;
+  if (!text || box.dataset.key === key) return void (box.dataset.key = text ? key : "");
+  box.dataset.key = key;
+  box.replaceChildren(make("p", "", text));
+  if (action) { const b = make("button", "plain", action); b.type = "button"; b.addEventListener("click", act); box.append(b); }
+}
+function skeleton() {
+  $("steps").className = "skeleton";
+  $("steps").setAttribute("aria-label", "Loading steps");
+  for (let n = 0; n < 6; n++) {
+    const li = make("li"), row = make("div", "row");
+    for (const name of ["time", "tool", "reason", "items", "spend", "duration"]) { const cell = make("span", name); cell.append(make("span", "ghost")); row.append(cell); }
+    li.append(row);
+    $("steps").append(li);
+  }
+}
+
+function draw() {
+  notices();
+  if (!trace) {
+    if (unreachable) { $("steps").replaceChildren(); $("head").hidden = true; message("Can't reach the local server.", "Retry", ask); }
+    return;
+  }
+  const list = $("steps");
+  if (list.className) { list.className = ""; list.removeAttribute("aria-label"); list.replaceChildren(); }
+  document.title = trace.run_id + " · run trace";
+  put($("run"), trace.run_id);
+  const now = over(), failures = trace.steps.filter((s) => s.status === "failed").length;
+  $("state").className = now === "failed" || failures ? "failed" : "";
+  put($("state"), !trace.steps.length && now === "lost" ? "No end recorded" : { failed: "Failed" + (trace.error ? ": " + trace.error : ""), done: "Finished", lost: "No end recorded", running: "Running" }[now]
+    + (failures && now !== "failed" ? ", " + failures + (failures === 1 ? " step failed" : " steps failed") : ""));
+  put($("total"), money(trace.steps.reduce((sum, s) => sum + ((s.spend || {}).usd || 0), 0)) + " spent");
+  const tools = [...new Set(trace.steps.map((s) => s.tool))].sort(), select = $("tool");
+  if (view.tool && !tools.includes(view.tool)) tools.push(view.tool);
+  for (const tool of tools) if (![...select.options].some((o) => o.value === tool)) select.append(new Option(tool, tool));
+  select.value = view.tool;
+  $("status").value = view.status;
+  let shown = 0;
+  for (const step of trace.steps) {
+    let row = rows.get(step.seq);
+    if (!row) { rows.set(step.seq, row = newRow(step)); list.append(row.li); }
+    fillRow(row, step);
+    const visible = matches(step), open = view.step === step.seq;
+    row.li.hidden = !visible;
+    shown += visible;
+    if (row.button.getAttribute("aria-expanded") !== String(open)) row.button.setAttribute("aria-expanded", open);
+    row.detail.hidden = !open;
+    if (open) fillDetail(row, step);
+  }
+  $("filters").hidden = !trace.steps.length;
+  $("head").hidden = !shown;
+  if (!trace.steps.length) message("No steps recorded yet");
+  else if (!shown) message("No steps match", "Clear filters", () => { Object.assign(view, { tool: "", status: "", q: "" }); $("q").value = ""; writeFragment(); draw(); $("tool").focus(); });
+  else message("");
+}
+
+async function ask() {
+  if (asking) return;
+  asking = true;
+  clearTimeout(timer);
+  try {
+    const reply = await fetch("trace.json", { cache: "no-store", signal: AbortSignal.timeout(10000) });
+    if (!reply.ok) throw new Error(reply.status);
+    trace = await reply.json();
+    unreachable = false;
+  } catch { unreachable = true; }
+  asking = false;
+  draw();
+  timer = setTimeout(ask, POLL_MS);
+}
+
+$("q").value = view.q;
+$("filters").addEventListener("submit", (e) => e.preventDefault());
+$("filters").addEventListener("input", () => { view.tool = $("tool").value; view.status = $("status").value; view.q = $("q").value.trim(); writeFragment(); draw(); });
+addEventListener("hashchange", () => { Object.assign(view, readFragment()); $("q").value = view.q; draw(); });
+matchMedia("(max-width: 759px)").addEventListener("change", () => { for (const row of rows.values()) row.drawn = ""; draw(); });
+if (live) { skeleton(); ask(); } else { draw(); setInterval(draw, 30000); }
+</script>
+</body>
+</html>
