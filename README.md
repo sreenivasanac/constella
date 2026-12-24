@@ -3,7 +3,7 @@
 A Python library for organising saved items (bookmarks, posts, email threads, notes) into categories and facets, for people who build agents or apps that hold a few thousand of them. An agent reads a small overview and writes the categories. A cheap decision API then checks each item against its nearest categories, so no large model has to read every item.
 
 1. **Group to select.** Items are cut into at most 40 groups by embedding. A card shows each group's size, distinctive terms and a few samples. A group helps you choose items and is never applied as a label.
-2. **Write a taxonomy.** Categories form a tree of any depth, and an item can sit in several. Facets are flat lists beside it, such as kind or status. Each entry has a one-line description that the scorer reads literally.
+2. **Write a taxonomy.** Categories form a tree of any depth. An item sits in one of them unless you raise `max_categories`. Facets are flat lists beside it, such as kind or status. Each entry has a one-line description that the scorer reads literally.
 3. **Check every label per item.** A [decision API](#decision-apis) returns a probability for each item and candidate. `assign()` turns those, an agent's proposals and a person's decisions into one result. What a person decided always stands.
 
 ![The trace page of a run: one row for each step, with its reason, item counts and spend. One step failed and is opened.](docs/screenshots/trace-desktop.png)
@@ -47,6 +47,7 @@ uv run constella render -w ws                            # a PNG map; needs `uv 
 
 ```json
 {
+  "max_categories": 2,
   "categories": [
     {"stable_id": "ai", "name": "AI", "description": "Artificial intelligence, for example language models.", "scorable": false},
     {"stable_id": "rag", "name": "RAG", "parent_stable_id": "ai", "description": "Retrieval-augmented generation, for example a tutorial on chunking documents."}

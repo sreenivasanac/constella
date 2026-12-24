@@ -1,7 +1,7 @@
 import dataclasses
 
 import pytest
-from hypothesis import given
+from hypothesis import example, given
 from hypothesis import strategies as st
 
 from constella.core.lint import lint
@@ -206,6 +206,7 @@ DECISIONS = st.lists(st.builds(pin, st.sampled_from(["i1", "i2"]), st.sampled_fr
 
 
 @given(st.lists(EDIT, max_size=8), DECISIONS)
+@example([("merge", "agents", "mcp"), ("delete", "mcp", "ai")], [pin("i1", "agents", decision="rejected")])
 def test_any_sequence_of_edits_keeps_a_valid_tree_and_every_decision(edits, decisions):
     t, held, clashed = taxonomy(), tuple(decisions), []
     for n, (op, a, b) in enumerate(edits):
@@ -225,9 +226,12 @@ def test_any_sequence_of_edits_keeps_a_valid_tree_and_every_decision(edits, deci
         except (ValueError, KeyError):
             continue
         CategoryTree(t.tree.categories)  # still passes every rule
+    redirects = {r.stable_id: r.redirect_stable_id for r in t.retired}
     # each decision is still held, or superseded by the same verdict on the survivor, or reported as a clash
     for d in decisions:
-        target = t.resolve(d.target_stable_id) or d.target_stable_id
+        target = d.target_stable_id
+        while redirects.get(target):  # the last node it was merged into, which may itself be deleted since
+            target = redirects[target]
         same_item = [h for h in held if h.item_id == d.item_id and h.target_stable_id == target]
         assert same_item, "the item lost every decision about this node"
         assert any(h.decision == d.decision for h in same_item) or any(c.item_id == d.item_id and c.decision == d.decision for c in clashed) \
