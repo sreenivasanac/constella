@@ -8,17 +8,22 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
-from sklearn.cluster import MiniBatchKMeans
 
-MAX_GROUPS = 40  # 40 groups x 3 samples of 100 characters fits an overview of about 4,000 tokens
+MAX_GROUPS = 40  # a target, not a limit: 40 groups x 3 samples of 100 characters fits an overview of about 4,000 tokens
 ITEMS_PER_GROUP = 8  # fewer items than this per group and the groups stop being worth reading
 N_CENTRAL = 3
 N_SPREAD = 2
 DEFAULT_SEED = 0
-KMEANS_BATCH = 1024
-KMEANS_INITS = 3
+DEFAULT_NEIGHBORS = 15
+KNN_BLOCK_ROWS = 1000  # rows compared with all others at once; with 30,000 items a block takes about 120 MB
+MIN_EDGE_WEIGHT = 1e-6  # Leiden needs positive weights, and a cosine can be zero or negative
+# The range and length of the search for a group count; a higher resolution gives more groups
+LEIDEN_RES_LOW = 0.05
+LEIDEN_RES_HIGH = 60.0  # enough for a few hundred groups; the search raises it for more
+LEIDEN_SEARCH_STEPS = 14
 
 
 @dataclass
@@ -64,6 +69,65 @@ def _spread(members: np.ndarray, centroid: np.ndarray, skip: set, n: int) -> lis
     return picked
 
 
+def _knn_graph(v: np.ndarray, n_neighbors: int) -> tuple[Any, list[float]]:
+    """An undirected igraph graph that joins each row to its nearest rows, and the cosine of each edge.
+
+    Edges are sorted, so the same rows always give Leiden the same graph.
+    """
+    import igraph
+
+    n = len(v)
+    near_count = min(n_neighbors, n - 1)
+    pairs, cosines = [], []
+    for start in range(0, n, KNN_BLOCK_ROWS):
+        sims = v[start : start + KNN_BLOCK_ROWS] @ v.T
+        rows = np.arange(start, start + len(sims), dtype=np.int64)  # a pair's number passes 32 bits from 46,341 rows
+        sims[rows - start, rows] = -np.inf  # an item is not its own neighbour
+        near = np.argpartition(-sims, near_count - 1, axis=1)[:, :near_count]
+        cosines.append(np.take_along_axis(sims, near, axis=1).ravel())
+        rows, near = np.repeat(rows, near_count), near.ravel()
+        pairs.append(np.minimum(rows, near) * n + np.maximum(rows, near))  # one number per pair, lower row first
+
+    # two items that are each other's neighbour were found twice: one edge, with the higher of the two cosines
+    edges, edge_of = np.unique(np.concatenate(pairs), return_inverse=True)
+    weights = np.full(len(edges), MIN_EDGE_WEIGHT)
+    np.maximum.at(weights, edge_of, np.concatenate(cosines))
+    graph = igraph.Graph(n=n, edges=np.column_stack(np.divmod(edges, n)).tolist(), directed=False)
+    return graph, weights.tolist()
+
+
+def _leiden(graph, weights: list[float], resolution: float, seed: int) -> np.ndarray:
+    """One Leiden pass: a group number for each row."""
+    import leidenalg
+
+    found = leidenalg.find_partition(
+        graph, leidenalg.RBConfigurationVertexPartition, weights=weights, resolution_parameter=resolution, seed=seed
+    )
+    return np.array(found.membership)
+
+
+def _leiden_near(graph, weights: list[float], target: int, seed: int) -> np.ndarray:
+    """The Leiden pass whose group count is nearest the target, by bisecting the resolution on a log scale."""
+    low, high, high_is_a_guess = LEIDEN_RES_LOW, LEIDEN_RES_HIGH, True
+    best, best_miss = np.empty(0, dtype=int), (math.inf, 0)
+    for _ in range(LEIDEN_SEARCH_STEPS):
+        resolution = math.sqrt(low * high)
+        labels = _leiden(graph, weights, resolution, seed)
+        count = len(np.unique(labels))
+        miss = (abs(count - target), count)  # of two equally near counts, the smaller
+        if miss < best_miss:
+            best, best_miss = labels, miss
+        if count == target:
+            break
+        if count > target:
+            high, high_is_a_guess = resolution, False
+        else:
+            low = resolution
+            if high_is_a_guess and low > high / 2:  # no pass has given too many groups yet, so the target may lie above
+                high *= 4
+    return best
+
+
 def group(
     vectors: np.ndarray,
     ids: list,
@@ -72,8 +136,16 @@ def group(
     seed: int = DEFAULT_SEED,
     n_central: int = N_CENTRAL,
     n_spread: int = N_SPREAD,
+    *,
+    resolution: float | None = None,
+    n_neighbors: int = DEFAULT_NEIGHBORS,
 ) -> list[Group]:
-    """Cut the items into groups with mini-batch K-Means on unit vectors.
+    """Cut the items into groups with Leiden, on a graph that joins each item to its nearest by cosine.
+
+    ``k`` and ``max_groups`` are targets, not limits: Leiden gets as near as it can,
+    and it never joins parts of the graph that have no edge between them. Finding the
+    count takes several passes; ``resolution`` (higher gives more groups) takes one
+    and is used as given, so it cannot be combined with ``k``.
 
     Pass any subset (its rows and its ids) to group a group again. The same
     input and seed always give the same groups with the same ids.
@@ -81,16 +153,26 @@ def group(
     v = normalise(vectors)
     if len(ids) != len(v):
         raise ValueError("ids and vectors must have the same length")
+    if not np.isfinite(v).all():
+        raise ValueError("vectors must hold finite numbers only")
+    if k is not None and resolution is not None:
+        raise ValueError("pass k or resolution, not both")
+    if k is not None and k < 1:
+        raise ValueError("k must be at least 1")
+    if resolution is not None and not (math.isfinite(resolution) and resolution >= 0):
+        raise ValueError("resolution must be a finite number, 0 or higher")
+    if n_neighbors < 1:
+        raise ValueError("n_neighbors must be at least 1")
     if len(v) == 0:
         return []
-    k = min(len(v), k or choose_k(len(v), max_groups))
-    if k == 1:
-        assigned = np.zeros(len(v), dtype=int)
-    else:
-        km = MiniBatchKMeans(n_clusters=k, random_state=seed, n_init=KMEANS_INITS, batch_size=KMEANS_BATCH)
-        assigned = km.fit_predict(v)
 
-    return _build(v, ids, assigned, n_central, n_spread)
+    target = min(len(v), k or choose_k(len(v), max_groups))
+    if len(v) == 1 or (resolution is None and target in (1, len(v))):
+        labels = np.arange(len(v)) % target  # one group, or one for each item: no graph needed
+    else:
+        graph, weights = _knn_graph(v, n_neighbors)
+        labels = _leiden_near(graph, weights, target, seed) if resolution is None else _leiden(graph, weights, resolution, seed)
+    return _build(v, ids, labels, n_central, n_spread)
 
 
 def group_from_labels(vectors: np.ndarray, ids: list, labels: np.ndarray, n_central: int = N_CENTRAL, n_spread: int = N_SPREAD) -> list[Group]:
@@ -118,7 +200,7 @@ def drill(vectors: np.ndarray, ids: list, path: str, seed: int = DEFAULT_SEED) -
 def _build(v: np.ndarray, ids: list, assigned: np.ndarray, n_central: int, n_spread: int) -> list[Group]:
     """Describe each cluster of the unit-length rows ``v``."""
     rows_by_cluster = [np.flatnonzero(assigned == c) for c in np.unique(assigned)]
-    # largest first; ties broken by first member, so ids do not depend on K-Means' own numbering
+    # largest first; ties broken by first member, so ids do not depend on the algorithm's own numbering
     rows_by_cluster = sorted(rows_by_cluster, key=lambda r: (-len(r), r[0]))
 
     groups = []

@@ -23,7 +23,7 @@ from pathlib import Path
 
 import numpy as np
 
-from constella.core.groups import choose_k, group, group_from_labels, normalise
+from constella.core.groups import choose_k, group_from_labels, normalise
 
 SEEDS = range(5)
 TARGETS = (40, 120)
@@ -58,13 +58,22 @@ def labels_of(groups, n):
     return out
 
 
+def kmeans_group(v, ids, k, seed):
+    """What the library's group() did when this was measured; it uses Leiden since."""
+    from sklearn.cluster import MiniBatchKMeans
+
+    k = min(len(v), k)
+    labels = np.zeros(len(v), dtype=int) if k == 1 else MiniBatchKMeans(n_clusters=k, random_state=seed, n_init=3, batch_size=1024).fit_predict(normalise(v))
+    return group_from_labels(v, ids, labels)
+
+
 def run_kmeans(v, k, seed, drill=None):
     n = len(v)
     if not drill:
-        return labels_of(group(v, list(range(n)), k=k, seed=seed), n)
+        return labels_of(kmeans_group(v, list(range(n)), k, seed), n)
     out, base = np.zeros(n, dtype=int), 0
-    for g in group(v, list(range(n)), k=TARGETS[0], seed=seed):
-        inner = group(v[g.ids], g.ids, k=drill(g.size), seed=seed)
+    for g in kmeans_group(v, list(range(n)), TARGETS[0], seed):
+        inner = kmeans_group(v[g.ids], g.ids, drill(g.size), seed)
         for child in inner:
             out[child.ids] = base + child.id
         base += len(inner)

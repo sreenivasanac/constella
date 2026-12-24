@@ -59,3 +59,11 @@
 | **LD-28** | **System-1 `Choice` + `gemini-decision-2` Benchmark** | Support native multi-option **Choice** (with an explicit `"Uncategorized / None of the above"` abstention option) and **`gemini-decision-2`** alongside **Fastino GLiDE**, then run a `<$0.50` head-to-head benchmark on 250 real Kosha items before locking the full-run default. | `v13` Q3 / A3 (`V13-C4`, `V13-C12`) |
 | **LD-29** | **`Miscellaneous` as Folder; `Uncategorized` as Derived State** | **`Miscellaneous`** is an optional normal leaf folder in the category tree (not a core state). **`Uncategorized`** is a derived state (distinguishing never-evaluated from evaluated-with-no-match), surfaced as a virtual sidebar bucket in the UI and as the synthetic abstention option in System-1 Choice prompts. | `v13` Q4 / A4 (`V13-C11`, `V13-C12`) |
 | **LD-30** | **Local Visual Trace Viewer Before Live Run** | Build structured run tracing and a local self-contained `trace.html` visual viewer **before** the live Kosha organizing pass (supporting live/post-run inspection and Gemini Neon quality evaluation). | `v13` Q5 / A5 (`v9` C6) |
+
+---
+
+## 5. Decisions After Phase 1A
+
+| ID | Topic | Locked Decision | Source |
+|---|---|---|---|
+| **LD-31** | **Leiden as the Sole Grouping Algorithm** | `constella.core.group()` uses **Leiden** (`leidenalg` + `igraph`, on an undirected cosine k-NN graph with 15 neighbours). **`MiniBatchKMeans` is removed**, with no option to switch back. Reason: 14 niche topics against 1 and leave-out stability of 0.67 against 0.39 at about 120 groups, with exact repeats across processes. Consequences: `group()` output no longer matches tag `v0.2.0`; `k` and `max_groups` are **targets, not strict limits**; `leidenalg` and `igraph` are GPL and are **accepted as required dependencies** of the MIT-licensed package. | `agentic_development_docs/experiments/phase1a_clustering_bakeoff.md`, owner's decision of 2026-12-23 |
