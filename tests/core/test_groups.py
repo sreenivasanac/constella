@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from constella.groups import choose_k, group, nearest_groups
+from constella.core.groups import choose_k, drill, group, group_from_labels, nearest_groups
 
 
 def test_every_item_in_exactly_one_group(blobs):
@@ -57,3 +57,19 @@ def test_nearest_groups(blobs):
     near = nearest_groups(groups, n=2)
     assert set(near) == {0, 1, 2}
     assert all(len(v) == 2 and g not in [j for j, _ in v] for g, v in near.items())
+
+
+def test_a_path_reaches_the_same_group_as_grouping_twice(blobs):
+    vectors, ids = blobs
+    first = group(vectors, ids)[1]
+    rows = [ids.index(i) for i in first.ids]
+    assert drill(vectors, ids, "1.0").ids == group(vectors[rows], first.ids)[0].ids
+    with pytest.raises(ValueError, match="no group"):
+        drill(vectors, ids, "99")
+
+
+def test_groups_from_another_algorithm(blobs):
+    vectors, ids = blobs
+    labels = np.array([7] * 10 + [2] * 70 + [-1] * 40)
+    groups = group_from_labels(vectors, ids, labels)
+    assert [(g.id, g.size, g.ids[0]) for g in groups] == [(0, 70, "i10"), (1, 40, "i80"), (2, 10, "i0")]
