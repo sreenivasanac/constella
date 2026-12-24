@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68", "wheel"]
+requires = ["setuptools>=77", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -9,7 +9,7 @@ description = "Organise a set of items: group them by embedding, write categorie
 authors = [{name = "Constella Contributors"}]
 readme = "README.md"
 requires-python = ">=3.11"
-license = {text = "MIT"}
+license = "MIT"
 keywords = ["clustering", "embeddings", "labeling", "jev"]
 dependencies = [
     "numpy>=2.0",
