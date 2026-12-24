@@ -1,27 +1,31 @@
-"""A small client for decision APIs: Noul (probability of yes) and Score questions.
+"""A client for decision APIs: yes/no questions ("noul"), one-of-many choices and scores on a scale.
 
-Four providers answer the same questions: TypeSafe Jev (the default), Fastino GLiDE,
-Google's Gemini Decisions API and OpenAI's Decisions API. Pick one with ``Jev(provider=...)``.
+Providers: TypeSafe Jev (the default), Fastino GLiDE, Google's Gemini Decisions API, OpenAI's Decisions API,
+and a local server that speaks TypeSafe's format. Pick one with ``Jev(provider=...)``.
 
-One call takes many (question, item) pairs and packs them into as few requests
-as possible, because every request carries a fixed token overhead. Numbers in
-the constants below were measured on 2026-11-21, see
-``agentic_development_docs/measurements_2026-11-21_jev.md``.
+One call takes many (question, item id, text) triples and packs them into as few requests as possible, because
+every request carries a fixed token overhead. Numbers in the constants below were measured on 2026-11-21 and
+2026-12-05, see ``agentic_development_docs/measurements_2026-11-21_jev.md``.
 """
 
 from __future__ import annotations
 
 import asyncio
 import hashlib
+import ipaddress
 import json
 import os
 import random
-import sqlite3
-from collections.abc import Sequence
+import threading
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import NamedTuple
+from typing import Literal
+from urllib.parse import urlsplit
 
 import httpx
+
+from constella.core.models import MAX_CHOICE_OPTIONS, NONE_CHOICE_KEY
+from constella.providers.cache import Answer, ScoreCache, call, is_async
 
 JEV_URL = "https://api.typesafe.ai/v1/systemone"
 JEV_MODEL = "jev-1.14.0"  # pinned: an alias such as jev-latest moves and answers change with it
@@ -43,26 +47,32 @@ class Provider:
     question_overhead: int
     usd_per_cached_token: float | None = None  # only OpenAI reports cache reads...
     usd_per_cache_write_token: float | None = None  # ...and writes (30-minute TTL, the only one offered)
+    max_questions: int = 400  # OpenAI's limit; the others publish none this low
+    max_tokens: int = 48_000  # TypeSafe allows 64,000 and Fastino 65,536; estimates are rough, so stay under
+    concurrency: int = 8
+    key_optional: bool = False
 
 
 PROVIDERS = {
     "typesafe": Provider(JEV_URL, JEV_MODEL, API_KEY_ENV, USD_PER_TOKEN, REQUEST_OVERHEAD_TOKENS, QUESTION_OVERHEAD_TOKENS),
-    # Beta. Free tier trains on your data; use a paid key for private items.
-    "gemini": Provider("https://generativelanguage.googleapis.com/v1beta/decisions", "gemini-decision-1",
-                       "GEMINI_API_KEY", 0.10 / 1e6, 43, 40),
+    # Beta. The free tier may be used to improve Google's products; use a paid key for private items.
+    "gemini": Provider("https://generativelanguage.googleapis.com/v1beta/decisions", "gemini-decision-2",
+                       "GEMINI_API_KEY", 0.10 / 1e6, 43, 40, max_questions=1000, max_tokens=200_000),
     # 145 tokens per question makes by="question" costly here; Score allows 2-10 levels only.
     "openai": Provider("https://api.openai.com/v1/decisions", "gpt-6-luna", "OPENAI_API_KEY", 0.10 / 1e6, 5, 145,
                        usd_per_cached_token=0.01 / 1e6, usd_per_cache_write_token=0.125 / 1e6),
     # Speaks TypeSafe's System One format; the item text is billed once, each question about 55 tokens.
     "fastino": Provider("https://api.fastino.ai/v1/systemone", "fastino/GLiDE", "FASTINO_API_KEY", 0.04 / 1e6, 0, 55),
+    # A model you serve yourself, e.g. `hindsight-decision serve hs-decide-1-flash --engine mlx`. One request at a time.
+    "local": Provider("http://127.0.0.1:8000/v1/systemone", "hs-decide-1-flash", "LOCAL_DECISION_API_KEY", 0.0, 0, 0,
+                      concurrency=1, key_optional=True),
 }
 DEFAULT_PROVIDER = "typesafe"
-SYSTEM_ONE = {"typesafe", "fastino"}  # providers that take TypeSafe's request shape unchanged
+SYSTEM_ONE = {"typesafe", "fastino", "local"}  # providers that take TypeSafe's request shape unchanged
 CHARS_PER_TOKEN = 4.0  # English prose (measured on X posts); used only for estimates
 ITEMS_PER_REQUEST = 100  # one question per item, as TypeSafe's search cookbook packs them
-MAX_QUESTIONS_PER_REQUEST = 400  # OpenAI's limit, the lowest of the providers
-MAX_REQUEST_TOKENS = 48_000  # the API allows 64,000 per request; estimates are rough, so stay under
-CONCURRENCY = 8
+MAX_OPTION_NAME_CHARS = 128  # Gemini's limit
+NONE_WIRE_NAME = "uncategorized"  # how the abstention option reads to the model; Gemini warns against "none_of_the_above"
 TIMEOUT_S = 120.0
 MAX_RETRIES = 5
 BACKOFF_FIRST_S = 0.5
@@ -78,32 +88,53 @@ ITEM_FRAME = {
 
 @dataclass(frozen=True)
 class Question:
-    """A Noul (yes/no) by default; a Score when ``levels`` lists its level descriptions, low to high."""
+    """What to ask about an item.
 
+    noul    yes or no; ``true`` and ``false`` say what each means
+    choice  pick one of ``options``, {option id: one-line description}. ``option_names`` maps an id to the readable
+            name the model sees, e.g. a category path; without it the id itself is sent
+    score   ``levels`` describes each step, lowest first
+    """
+
+    kind: Literal["noul", "choice", "score"]
     instructions: str
-    true: str | None = None  # Noul only: what a yes means
-    false: str | None = None  # Noul only: what a no means
+    true: str | None = None
+    false: str | None = None
+    options: Mapping[str, str] | None = None
     levels: tuple[str, ...] = ()
+    option_names: Mapping[str, str] | None = None
 
-    @property
-    def kind(self) -> str:
-        return "score" if self.levels else "noul"
+    def __post_init__(self):
+        if self.kind not in ("noul", "choice", "score"):
+            raise ValueError(f"unknown question kind {self.kind!r}")
+        if (self.kind == "choice") != bool(self.options) or (self.kind == "score") != bool(self.levels):
+            raise ValueError("a choice has options, a score has levels, and neither has the other's")
+        if self.kind == "choice" and not 2 <= len(self.options) <= MAX_CHOICE_OPTIONS:
+            raise ValueError(f"a choice takes 2 to {MAX_CHOICE_OPTIONS} options, not {len(self.options)}; shortlist first")
+        if self.kind == "score" and len(self.levels) < 2:
+            raise ValueError("a score needs at least 2 levels")
+
+    def wire_names(self) -> dict[str, str]:
+        """{option id: the name sent}: readable, short enough and unique. The same question always gets the same names."""
+        names, used = {}, set()
+        for option in self.options or ():
+            full = (self.option_names or {}).get(option) or (NONE_WIRE_NAME if option == NONE_CHOICE_KEY else option)
+            name, n = full[-MAX_OPTION_NAME_CHARS:], 1  # the end of a path is its most specific part
+            while name in used:
+                n += 1
+                suffix = f" ({n})"
+                name = full[-(MAX_OPTION_NAME_CHARS - len(suffix)) :] + suffix
+            used.add(name)
+            names[option] = name
+        return names
 
     def criteria(self):
         """The API's ``criteria`` field, or None when the instructions stand alone."""
-        if self.levels:
+        if self.kind == "score":
             return list(self.levels)
+        if self.kind == "choice":
+            return {name: self.options[option] for option, name in self.wire_names().items()}
         return {"true": self.true, "false": self.false} if self.true and self.false else None
-
-    def key(self, model: str) -> str:
-        """Changes when the model, the wording or the criteria change, so a reworded question is asked again."""
-        raw = json.dumps([model, self.kind, self.instructions, self.criteria()])
-        return hashlib.sha256(raw.encode()).hexdigest()[:24]
-
-
-class Answer(NamedTuple):
-    value: float  # Noul: probability of yes. Score: score / top level, so both run 0 to 1.
-    confidence: float | None = None  # Score only
 
 
 @dataclass
@@ -121,6 +152,14 @@ class Spend:
 Pair = tuple[Question, object, str]  # (question, item id, the exact text Jev reads)
 
 
+class BudgetExceeded(RuntimeError):
+    """The estimate is over ``max_usd``. Nothing was sent."""
+
+    def __init__(self, estimate: Spend, max_usd: float):
+        super().__init__(f"estimated ${estimate.usd:.4f} for {estimate.asked} questions, over the limit of ${max_usd:.4f}; nothing was sent")
+        self.estimate = estimate
+
+
 class JevError(RuntimeError):
     """A request failed for good. ``partial`` holds what the other requests of the call returned
     (answers with None for the failed ones, and the spend), so paid answers are not lost."""
@@ -128,7 +167,7 @@ class JevError(RuntimeError):
     partial: tuple[list, Spend] | None = None
 
 
-def _plan(pairs: Sequence[Pair], by: str) -> list[tuple[object, dict, list[int]]]:
+def _plan(pairs: Sequence[Pair], by: str, prov: Provider = PROVIDERS[DEFAULT_PROVIDER]) -> list[tuple[object, dict, list[int]]]:
     """Pack pairs into requests: (state, questions, index of each question's pair).
 
     by="question": one request per question and up to ITEMS_PER_REQUEST items; cheapest when
@@ -138,45 +177,53 @@ def _plan(pairs: Sequence[Pair], by: str) -> list[tuple[object, dict, list[int]]
     """
     if by not in ("question", "item"):
         raise ValueError('by must be "question" or "item"')
+    if by == "question" and any(q.kind == "choice" for q, _, _ in pairs):
+        raise ValueError('ask a choice with by="item": by="question" would send every option again for each item')
     buckets: dict = {}
     for i, (q, item_id, text) in enumerate(pairs):
         buckets.setdefault(q if by == "question" else (item_id, text), []).append(i)
 
     plans = []
     for key, idxs in buckets.items():
-        chunk, tokens = [], 0
+        shared = len(key.instructions if by == "question" else key[1]) / CHARS_PER_TOKEN
+        chunk, tokens = [], shared
         for i in idxs:
             q, _, text = pairs[i]
-            cost = len(text if by == "question" else q.instructions) / CHARS_PER_TOKEN + 40
-            if chunk and (tokens + cost > MAX_REQUEST_TOKENS or len(chunk) >= MAX_QUESTIONS_PER_REQUEST
+            own = len(text) if by == "question" else len(q.instructions) + sum(len(k) + len(v) + 6 for k, v in (q.options or {}).items())
+            cost = own / CHARS_PER_TOKEN + 40
+            if chunk and (tokens + cost > prov.max_tokens or len(chunk) >= prov.max_questions
                           or (by == "question" and len(chunk) >= ITEMS_PER_REQUEST)):
                 plans.append((key, chunk))
-                chunk, tokens = [], 0
+                chunk, tokens = [], shared
             chunk.append(i)
             tokens += cost
         plans.append((key, chunk))
 
     out = []
     for key, chunk in plans:
-        questions = {}
-        for n, i in enumerate(chunk):
-            q, _, text = pairs[i]
-            body = {"type": q.kind}
-            if by == "question":
-                body["instructions"] = {"statement" if q.kind == "noul" else "task": ITEM_FRAME[q.kind], "item": text}
-            else:
-                body["instructions"] = q.instructions
-            if q.criteria() and (by == "item" or q.kind == "score"):
-                body["criteria"] = q.criteria()  # a Noul's criteria travel in the state when by="question"
-            questions[f"q{n}"] = body
-        if by == "question":
-            state = key.instructions
-            if key.kind == "noul" and key.criteria():
-                state = {"question": key.instructions, "yes_means": key.true, "no_means": key.false}
-        else:
-            state = key[1]
+        questions = {f"q{n}": _body(pairs[i][0], pairs[i][2], by) for n, i in enumerate(chunk)}
+        state = _state(key) if by == "question" else key[1]
         out.append((state, questions, chunk))
     return out
+
+
+def _body(q: Question, text: str, by: str) -> dict:
+    """One question in TypeSafe's shape."""
+    body: dict = {"type": q.kind}
+    if by == "question":
+        body["instructions"] = {"statement" if q.kind == "noul" else "task": ITEM_FRAME[q.kind], "item": text}
+    else:
+        body["instructions"] = q.instructions
+    criteria = q.criteria()
+    if criteria and (by == "item" or q.kind == "score"):
+        body["criteria"] = criteria  # a yes/no's criteria travel in the state when by="question"
+    return body
+
+
+def _state(q: Question):
+    if q.kind == "noul" and q.criteria():
+        return {"question": q.instructions, "yes_means": q.true, "no_means": q.false}
+    return q.instructions
 
 
 def estimate(pairs: Sequence[Pair], by: str = "question", provider: str = DEFAULT_PROVIDER) -> Spend:
@@ -184,7 +231,7 @@ def estimate(pairs: Sequence[Pair], by: str = "question", provider: str = DEFAUL
     TypeSafe (measured); the other providers' overheads come from a few probe requests."""
     prov = PROVIDERS[provider]
     spend = Spend()
-    for state, questions, chunk in _plan(pairs, by):
+    for state, questions, chunk in _plan(pairs, by, prov):
         if provider not in SYSTEM_ONE:  # count what is sent: _plain copies Noul criteria into every question
             state, questions, _ = _plain(state, questions)
         chars = len(json.dumps(state, ensure_ascii=False)) + sum(len(json.dumps(q, ensure_ascii=False)) for q in questions.values())
@@ -233,7 +280,7 @@ def _request(provider: str, model: str, state, questions: dict) -> dict:
         for k, q in questions.items():
             body = {"type": q["type"], "instructions": q["instructions"]}
             c = q.get("criteria")
-            if isinstance(c, dict):
+            if q["type"] == "noul" and c:
                 body["criteria"] = {"true_description": c["true"], "false_description": c["false"]}
             elif c:
                 body["criteria"] = c
@@ -247,6 +294,9 @@ def _request(provider: str, model: str, state, questions: dict) -> dict:
             if c:
                 body += f"\nYes means: {c['true']}\nNo means: {c['false']}"
             out.append({"type": "predicate", "name": k, "instructions": body})
+        elif q["type"] == "choice":
+            out.append({"type": "choice", "name": k, "instructions": q["instructions"],
+                        "choices": [{"value": name, "description": description} for name, description in c.items()]})
         else:
             out.append({"type": "score", "name": k, "instructions": q["instructions"], "levels": [{"label": lv} for lv in c]})
     return {"model": model, "input": text, "questions": out}
@@ -268,28 +318,81 @@ def _usage(prov: Provider, usage: dict) -> tuple[int, float]:
                     + write * (prov.usd_per_cache_write_token or 0.0))
 
 
-def _read(answer: dict) -> Answer | None:
-    if answer["type"] == "refusal":  # OpenAI may decline one question; the caller reports it
+def _probabilities(answer: dict, key: str = "value") -> dict | None:
+    """{option or level: probability}. OpenAI sends a list, the others a map; None when they are left out."""
+    p = answer.get("probabilities")
+    if isinstance(p, list):
+        p = {x[key]: x.get("probability") for x in p}
+    return p if p and all(isinstance(v, (int, float)) for v in p.values()) else None
+
+
+def _p(x) -> float:
+    """A probability, with rounding noise such as 1.0000001 trimmed. Anything else is a malformed answer."""
+    x = float(x)
+    if not -0.001 <= x <= 1.001:  # also false for NaN
+        raise ValueError(f"not a probability: {x}")
+    return min(1.0, max(0.0, x))
+
+
+def _read(answer: dict | None, question: Question) -> Answer | None:
+    """The answer in our terms, or None when there is none to use: a refusal, a missing answer, or an option
+    we did not offer. The caller reports those after counting what was paid."""
+    if not answer or answer.get("type") == "refusal":
         return None
-    if answer["type"] in ("noul", "predicate"):
-        return Answer(float(answer["noul"] if "noul" in answer else answer["probability"]))
-    top = max(1, len(answer["probabilities"]) - 1)
+    confidence = float(answer["confidence"]) if answer.get("confidence") is not None else None
+    if question.kind == "noul":
+        return Answer(_p(answer["noul"] if "noul" in answer else answer["probability"]), confidence=confidence)
+    probabilities = _probabilities(answer)
+    if question.kind == "choice":
+        option_of = {name: option for option, name in question.wire_names().items()}
+        selected = option_of.get(answer["choice"])
+        if selected is None or not set(probabilities or ()) <= set(option_of):
+            return None
+        by_id = {option_of[name]: _p(p) for name, p in probabilities.items()} if probabilities else None
+        return Answer(by_id.get(selected) if by_id else None, selected, confidence, by_id)
+    levels = tuple(_p(p) for _, p in sorted(probabilities.items(), key=lambda x: int(x[0]))) if probabilities else None
     # Fastino's "score" is the winning level's index; its weighted score, like everyone else's "score", is "expected_level"
-    return Answer(float(answer.get("expected_level", answer["score"])) / top, float(answer["confidence"]))
+    return Answer(_p(float(answer.get("expected_level", answer["score"])) / (len(question.levels) - 1)), confidence=confidence, level_probabilities=levels)
+
+
+OnAnswers = Callable[[dict[int, Answer]], Awaitable[None]]
+
+
+def _run(coroutine):
+    """Run a coroutine from ordinary code. ``asyncio.run`` refuses inside a running event loop, so there it runs on a
+    thread of its own, and the caller (with its loop) waits."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(coroutine)
+    result: dict = {}
+
+    def work():
+        try:
+            result["value"] = asyncio.run(coroutine)
+        except BaseException as ex:  # noqa: BLE001  (handed to the caller below)
+            result["error"] = ex
+
+    thread = threading.Thread(target=work, daemon=True)
+    thread.start()
+    thread.join()
+    if "error" in result:
+        raise result["error"]
+    return result["value"]
 
 
 class Jev:
-    """Synchronous (``ask``) and asynchronous (``ask_async``) access to a decision API. No cache; see ``ask_cached``.
+    """Access to one decision API. No cache here; see ``ask_cached_async``.
 
-    ``provider`` is "typesafe" (default), "fastino", "gemini" or "openai"; ``model`` and ``url`` default to the
-    provider's (``url`` also lets any TypeSafe-compatible endpoint stand in).
+    ``provider`` is "typesafe" (default), "fastino", "gemini", "openai" or "local"; ``model`` and ``url`` default to
+    the provider's (``url`` also lets any compatible endpoint stand in).
     """
 
     def __init__(
         self,
         api_key: str | None = None,
         model: str | None = None,
-        concurrency: int = CONCURRENCY,
+        concurrency: int | None = None,
         timeout: float = TIMEOUT_S,
         transport: httpx.AsyncBaseTransport | None = None,  # tests pass httpx.MockTransport
         provider: str = DEFAULT_PROVIDER,
@@ -300,13 +403,22 @@ class Jev:
         self.provider = provider
         self._prov = PROVIDERS[provider]
         self._key = api_key or os.environ.get(self._prov.key_env)
-        if not self._key:
+        if not self._key and not self._prov.key_optional:
             raise JevError(f"{self._prov.key_env} is not set")
         self.model = model or self._prov.model
         self.url = url or self._prov.url
-        self.concurrency = concurrency
+        self.concurrency = concurrency or self._prov.concurrency
         self.timeout = timeout
         self._transport = transport
+
+    @property
+    def is_local(self) -> bool:
+        """True when the text never leaves this computer, so sensitive items may be asked about."""
+        host = urlsplit(self.url).hostname or ""
+        try:
+            return ipaddress.ip_address(host).is_loopback
+        except ValueError:
+            return host == "localhost"
 
     async def _post(self, client: httpx.AsyncClient, state, questions: dict) -> dict:
         """One request with retries. Waits as long as Retry-After says, else doubles the wait with jitter."""
@@ -331,30 +443,39 @@ class Jev:
                 await asyncio.sleep(min(BACKOFF_MAX_S, BACKOFF_FIRST_S * 2**attempt) * (0.5 + random.random()))
         raise JevError(f"{self.provider} request failed: {last}")
 
-    async def ask_async(self, pairs: Sequence[Pair], by: str = "question") -> tuple[list[Answer], Spend]:
-        """Answer every (question, item id, text) pair. Returns answers in the order given, and the spend."""
+    async def ask_async(self, pairs: Sequence[Pair], by: str = "question", on_answers: OnAnswers | None = None) -> tuple[list[Answer], Spend]:
+        """Answer every (question, item id, text). Returns the answers in the order given, and the spend.
+
+        ``on_answers`` is awaited after each request with {position: answer}, so a caller can store what was paid
+        for before the rest has arrived.
+        """
         answers: list = [None] * len(pairs)
         spend = Spend()
         gate = asyncio.Semaphore(self.concurrency)
-        headers = {"x-goog-api-key": self._key} if self.provider == "gemini" else {"Authorization": f"Bearer {self._key}"}
+        headers = {"x-goog-api-key": self._key} if self.provider == "gemini" else {"Authorization": f"Bearer {self._key}"} if self._key else {}
 
         async def run(state, questions, chunk):
             async with gate:
                 data = await self._post(client, state, questions)
-            got = _answers(data)
-            for n, i in enumerate(chunk):
-                answers[i] = _read(got[f"q{n}"])
             tokens, usd = _usage(self._prov, data.get("usage") or {})
             spend.requests += 1
             spend.asked += len(chunk)
             spend.input_tokens += tokens
             spend.usd += usd
+            got = _answers(data)
+            for n, i in enumerate(chunk):
+                try:
+                    answers[i] = _read(got.get(f"q{n}"), pairs[i][0])
+                except (KeyError, TypeError, ValueError):  # a malformed answer costs its own question, not the request's others
+                    answers[i] = None
+            if on_answers:
+                await on_answers({i: answers[i] for i in chunk if answers[i] is not None})
             refused = sum(answers[i] is None for i in chunk)
             if refused:  # after the spend is counted, so the paid answers survive in err.partial
                 raise JevError(f"{self.provider} refused {refused} of {len(chunk)} questions")
 
         async with httpx.AsyncClient(headers=headers, timeout=self.timeout, transport=self._transport) as client:
-            results = await asyncio.gather(*(run(*p) for p in _plan(pairs, by)), return_exceptions=True)
+            results = await asyncio.gather(*(run(*p) for p in _plan(pairs, by, self._prov)), return_exceptions=True)
         errors = [r for r in results if isinstance(r, BaseException)]
         if errors:
             err = errors[0] if isinstance(errors[0], JevError) else JevError(repr(errors[0]))
@@ -363,67 +484,93 @@ class Jev:
         return answers, spend
 
     def ask(self, pairs: Sequence[Pair], by: str = "question") -> tuple[list[Answer], Spend]:
-        """``ask_async`` for callers without an event loop."""
-        return asyncio.run(self.ask_async(pairs, by))
+        """``ask_async`` for ordinary code. Inside a running event loop it works but blocks the loop: await ``ask_async`` there."""
+        return _run(self.ask_async(pairs, by))
 
 
-# --- answer cache -------------------------------------------------------------------------
-
-CacheKey = tuple[str, str, str]  # (question hash, item id, text hash)
+# --- asking through a cache ---------------------------------------------------------------
 
 
-def cache_key(question: Question, item_id, text: str, model: str) -> CacheKey:
-    return question.key(model), str(item_id), hashlib.sha256(text.encode()).hexdigest()[:24]
+def cache_key(client, question: Question, text: str, by: str) -> str:
+    """Identifies one answer: who was asked, in which layout, and the request exactly as it would be sent for this
+    question alone. Any change of wording, criteria, options or text is therefore a new key. The item's id is not
+    part of it, so the same text is paid for once."""
+    prov = PROVIDERS.get(client.provider)
+    state = _state(question) if by == "question" else text
+    body = _request(client.provider, client.model, state, {"q0": _body(question, text, by)})
+    url = getattr(client, "url", None)
+    elsewhere = url if prov and url != prov.url else None  # another server may run another model under the same name
+    # stored choice answers name options by id, so the ids belong to the key even though they are not sent
+    raw = json.dumps([client.provider, client.model, by, elsewhere, body, list(question.options or ())], ensure_ascii=False)
+    return hashlib.sha256(raw.encode("utf-8", "surrogatepass")).hexdigest()
 
 
-class DiskCache:
-    """Answers in one SQLite file. A host may pass any object with these two methods instead."""
-
-    def __init__(self, path):
-        self._db = sqlite3.connect(str(path))
-        self._db.execute(
-            "CREATE TABLE IF NOT EXISTS answers (q TEXT, item TEXT, text TEXT, value REAL, confidence REAL,"
-            " PRIMARY KEY (q, item, text))"
-        )
-
-    def get_many(self, keys: Sequence[CacheKey]) -> dict[CacheKey, Answer]:
-        found = {}
-        for key in keys:
-            row = self._db.execute("SELECT value, confidence FROM answers WHERE q=? AND item=? AND text=?", key).fetchone()
-            if row:
-                found[key] = Answer(*row)
-        return found
-
-    def put_many(self, answers: dict[CacheKey, Answer]) -> None:
-        with self._db:
-            self._db.executemany("INSERT OR REPLACE INTO answers VALUES (?,?,?,?,?)", [(*k, *a) for k, a in answers.items()])
+async def _split(client, pairs: Sequence[Pair], cache: ScoreCache | None, by: str) -> tuple[list[str], dict[str, Answer], list[int]]:
+    """Each pair's key, the answers already held, and the positions that still have to be asked (each key once)."""
+    if by == "question" and any(q.kind == "choice" for q, _, _ in pairs):
+        _plan(pairs, by)  # raises with the explanation
+    keys = [cache_key(client, q, text, by) for q, _, text in pairs]
+    known = await call(cache.get_many, list(dict.fromkeys(keys))) if cache is not None else {}
+    first = {k: i for i, k in reversed(list(enumerate(keys)))}
+    return keys, known, sorted(i for k, i in first.items() if k not in known)
 
 
-def ask_cached(jev, pairs: Sequence[Pair], cache=None, by: str = "question") -> tuple[list[Answer], Spend]:
-    """Ask only what the cache does not hold, and store the new answers.
+async def estimate_uncached_async(client, pairs: Sequence[Pair], cache: ScoreCache | None, by: str = "question") -> Spend:
+    """What asking would cost now: only what the cache lacks is counted. ``cached`` says how many are free."""
+    _, _, todo = await _split(client, pairs, cache, by)
+    spend = estimate([pairs[i] for i in todo], by, client.provider)
+    spend.cached = len(pairs) - len(todo)
+    return spend
 
-    ``jev`` is anything with ``ask(pairs, by)`` and a ``model`` attribute. If a request
-    fails, the answers that did arrive are stored before the error is raised again.
-    """
-    if cache is None:
-        return jev.ask(pairs, by)
-    keys = [cache_key(q, item_id, text, jev.model) for q, item_id, text in pairs]
-    known = cache.get_many(list(dict.fromkeys(keys)))
-    todo, seen = [], set()  # the same pair given twice is asked once
-    for i, k in enumerate(keys):
-        if k not in known and k not in seen:
-            seen.add(k)
-            todo.append(i)
+
+async def ask_cached_async(
+    client, pairs: Sequence[Pair], cache: ScoreCache | None = None, by: str = "question", max_usd: float | None = None
+) -> tuple[list[Answer], Spend]:
+    """Ask only what the cache does not hold. Answers are stored as each request returns, so an interrupted or
+    failed run keeps everything it paid for. With ``max_usd`` an estimate above it raises before anything is sent."""
+    keys, known, todo = await _split(client, pairs, cache, by)
+    asked = [pairs[i] for i in todo]
+    if max_usd is not None and todo:
+        expected = estimate(asked, by, client.provider)
+        if expected.usd > max_usd:
+            raise BudgetExceeded(expected, max_usd)
+
+    async def store(new: dict[int, Answer]) -> None:
+        fresh = {keys[todo[n]]: a for n, a in new.items()}
+        known.update(fresh)
+        if cache is not None and fresh:
+            await call(cache.put_many, {k: (client.provider, client.model, by, a) for k, a in fresh.items()})
+
     spend = Spend()
     if todo:
         try:
-            new, spend = jev.ask([pairs[i] for i in todo], by)
+            _, spend = await client.ask_async(asked, by, on_answers=store)
         except JevError as err:
             if err.partial:
-                cache.put_many({keys[i]: a for i, a in zip(todo, err.partial[0]) if a is not None})
+                err.partial[1].cached = len(pairs) - len(todo)
+                err.partial = ([known.get(k) for k in keys], err.partial[1])
             raise
-        fresh = {keys[i]: a for i, a in zip(todo, new)}
-        cache.put_many(fresh)
-        known.update(fresh)
     spend.cached = len(pairs) - len(todo)
     return [known[k] for k in keys], spend
+
+
+def _run_cached(function, cache, /, *args, **kwargs):
+    """The plain twins below. An async cache belongs to the loop it was opened on, so it cannot follow us to a new thread."""
+    if cache is not None and is_async(cache):
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            pass
+        else:
+            raise RuntimeError(f"this cache is async and an event loop is running: await {function.__name__}() instead")
+    return _run(function(*args, **kwargs))
+
+
+def estimate_uncached(client, pairs: Sequence[Pair], cache: ScoreCache | None, by: str = "question") -> Spend:
+    """``estimate_uncached_async`` for ordinary code."""
+    return _run_cached(estimate_uncached_async, cache, client, pairs, cache, by)
+
+
+def ask_cached(client, pairs: Sequence[Pair], cache: ScoreCache | None = None, by: str = "question", max_usd: float | None = None) -> tuple[list[Answer], Spend]:
+    """``ask_cached_async`` for ordinary code."""
+    return _run_cached(ask_cached_async, cache, client, pairs, cache, by, max_usd)

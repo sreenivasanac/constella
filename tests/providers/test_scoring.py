@@ -1,91 +1,87 @@
-import numpy as np
+import json
 
-from constella.jev import Answer, DiskCache, Spend
-from constella.labels import Assignment, Label
-from constella.loop import score_labels, tree_hints
+import pytest
 
-LABELS = [
-    Label("cats", "Animals/Cats", "Posts about cats."),
-    Label("dogs", "Animals/Dogs", "Posts about dogs."),
-    Label("cars", "Cars", "Posts about cars.", seed=True),
-]
-LABEL_VECTORS = np.eye(3, dtype=np.float32)
-ITEMS = [
-    {"id": "a", "title": "Tabby", "text": "my cat sleeps"},
-    {"id": "b", "text": "my dog and my cat"},
-    {"id": "c", "text": "tax forms"},
-]
-VECTORS = np.array([[1, 0.2, 0], [0.6, 1, 0], [0.1, 0.1, 0.2]], dtype=np.float32)
+from constella.core import assign
+from constella.core.models import Item
+from constella.providers import BudgetExceeded, DiskCache, JevError, estimate_items, score_items
+
+from ..core.trees import cat, taxonomy
+from .fakes import fake
+
+T = taxonomy()
+ITEMS = [Item("a", "my mcp server", title="Server"), Item("b", "a food and travel diary"), Item("c", "tax forms"), Item("s", "my food password", sensitive=True)]
 
 
-class FakeJev:
-    """Answers 0.95 when the label's last path word (cat, dog, car) is in the text Jev was given."""
-
-    model = "fake"
-
-    def __init__(self):
-        self.calls = []
-
-    def ask(self, pairs, by="question"):
-        self.calls.append((list(pairs), by))
-        answers = []
-        for question, _, text in pairs:
-            word = question.instructions.split('"')[1].split("/")[-1].lower().rstrip("s")
-            answers.append(Answer(0.95 if word in text.lower() else 0.05))
-        return answers, Spend(requests=len({p[1] for p in pairs}), asked=len(pairs), input_tokens=100, usd=0.001)
+def by_word(name, q, shared):
+    """Yes when the last word of the category's path, or the facet value, is in the item's text."""
+    if q["type"] == "choice":
+        options = [o for o in q["criteria"] if o.split("/")[-1].lower() in shared.lower()]
+        winner = options[0] if options else "uncategorized"
+        return {"type": "choice", "choice": winner, "confidence": 0.9, "probabilities": {o: 0.9 if o == winner else 0.1 / (len(q["criteria"]) - 1) for o in q["criteria"]}}
+    return {"type": "noul", "noul": 0.95 if q["instructions"].split('"')[1].split("/")[-1].lower() in shared.lower() else 0.05}
 
 
-def test_round_assigns_and_reports_pending(tmp_path):
-    jev = FakeJev()
-    result = score_labels(ITEMS, LABELS, VECTORS, LABEL_VECTORS, jev, DiskCache(tmp_path / "c.sqlite"), n=2)
-    assert result.assignments["a"].primary == ("cats", 0.95) and result.assignments["a"].secondary is None
-    assert result.assignments["b"].label_ids() == ["cats", "dogs"]
-    assert result.pending == ["c"]
-    assert result.spend.asked == 6 and result.spend.usd == 0.001  # 3 items x the 2 nearest labels
-    pairs, by = jev.calls[0]
-    assert by == "item" and pairs[0][2] == "Tabby\nmy cat sleeps"  # the title is part of what Jev reads
-    assert "Posts about cats." in pairs[0][0].instructions
+def test_yes_no_round():
+    calls = []
+    run = score_items(fake("gemini", by_word, calls), ITEMS, T, shortlist={i.id: ["mcp", "food", "travel", "repo"] for i in ITEMS})
+    out = assign(run.scores, T, classification_hashes=run.classification_hashes)
+    assert [list(out[i].category_ids()) for i in "abc"] == [["mcp"], ["food", "travel"], []]
+    assert out["c"].derived_disposition == "unplaced" and out["s"].derived_disposition == "unscored"
+    assert len(calls) == 3 and run.spend.asked == 12  # one request per item
+    assert run.withheld_ids == ["s"] and "password" not in json.dumps(calls)
+    first = calls[0]["questions"]["q0"]
+    assert calls[0]["input"] == "Server\nmy mcp server"
+    assert first["instructions"] == f'Does this item belong under "AI/Agents/MCP"? Definition: {T.tree.by_id["mcp"].description}'
+    assert calls[0]["questions"]["q3"]["instructions"].startswith('Is the format of this item "repo"?')
 
 
-def test_second_round_asks_only_new_questions(tmp_path):
-    jev, cache = FakeJev(), DiskCache(tmp_path / "c.sqlite")
-    score_labels(ITEMS, LABELS, VECTORS, LABEL_VECTORS, jev, cache, n=3)
-    again = score_labels(ITEMS, LABELS, VECTORS, LABEL_VECTORS, jev, cache, n=3)
-    assert len(jev.calls) == 1 and again.spend.asked == 0 and again.spend.cached == 9
-
-    # the agent adds a label and rewrites one definition: only those two labels are asked again
-    labels = [LABELS[0], Label("dogs", "Animals/Dogs", "Posts about dogs and puppies."), LABELS[2], Label("tax", "Money/Tax", "Tax paperwork.")]
-    vectors = np.vstack([LABEL_VECTORS, [[0, 0, 0.5]]]).astype(np.float32)
-    third = score_labels(ITEMS, labels, VECTORS, vectors, jev, cache, n=4)
-    asked = {(p[1], p[0].instructions.split('"')[1]) for p in jev.calls[1][0]}
-    assert asked == {(i, path) for i in "abc" for path in ("Animals/Dogs", "Money/Tax")}
-    assert third.pending == [] and third.assignments["c"].primary[0] == "tax"
+def test_choice_round_keeps_facets_as_yes_no():
+    calls = []
+    run = score_items(fake("gemini", by_word, calls), ITEMS, T, kind="choice")
+    assert run.choice_selections == {"a": "mcp", "b": "food", "c": "__none__"}
+    assert [q["type"] for q in calls[0]["questions"].values()] == ["choice", "noul", "noul", "noul", "noul"]
+    assert "Box" not in calls[0]["questions"]["q0"]["criteria"]
+    out = assign(run.scores, T, choice_selections=run.choice_selections)
+    assert [list(out[i].category_ids()) for i in "abc"] == [["mcp"], ["food"], []] and out["c"].derived_disposition == "unplaced"
+    assert "__none__" not in run.scores["a"]
 
 
-def test_accept_changes_nothing_that_was_paid_for(tmp_path):
-    jev, cache = FakeJev(), DiskCache(tmp_path / "c.sqlite")
-    score_labels(ITEMS, LABELS, VECTORS, LABEL_VECTORS, jev, cache)
-    strict = score_labels(ITEMS, LABELS, VECTORS, LABEL_VECTORS, jev, cache, accept=0.99)
-    assert len(jev.calls) == 1 and sorted(strict.pending) == ["a", "b", "c"]
+def test_sensitive_items_may_go_to_a_server_on_this_computer():
+    run = score_items(fake("local", by_word), ITEMS, T, shortlist={i.id: ["food"] for i in ITEMS})
+    assert run.withheld_ids == [] and run.scores["s"] == {"food": 0.95}
 
 
-def test_no_labels_means_everything_is_pending():
-    result = score_labels(ITEMS, [], VECTORS, np.zeros((0, 3), dtype=np.float32), FakeJev())
-    assert result.pending == ["a", "b", "c"] and result.spend.asked == 0
+def test_a_second_round_asks_only_what_changed(tmp_path):
+    calls, cache = [], DiskCache(tmp_path / "c.sqlite")
+    client = fake("gemini", by_word, calls)
+    score_items(client, ITEMS, T, cache=cache)
+    asked = score_items(client, ITEMS, T, cache=cache).spend
+    assert asked.asked == 0 and asked.cached == 33
+    edited = T.add(cat("tax", "Tax", "life")).update("food", description="Meals, for example a dal recipe.")
+    assert estimate_items(client, ITEMS, edited, cache=cache).asked == 6
+    calls.clear()
+    score_items(client, ITEMS, edited, cache=cache)
+    assert sorted(q["instructions"].split('"')[1] for q in calls[0]["questions"].values()) == ["Life/Food", "Life/Tax"]
 
 
-def test_tree_hints_from_counts():
-    def a(item, *label_ids):
-        pairs = [(lid, 0.9) for lid in label_ids]
-        return Assignment(item, pairs[0] if pairs else None, pairs[1] if len(pairs) > 1 else None, pairs[2:])
+def test_one_unanswered_question_does_not_stop_the_round():
+    def flaky(name, q, shared):
+        return None if "tax" in shared and "Food" in q["instructions"] else by_word(name, q, shared)
 
-    labels = LABELS + [Label("pets", "Pets", "Pets."), Label("animals", "Animals", "Animals.")]
-    assignments = {n: a(n, "cats", "pets", "animals") for n in range(4)}
-    assignments.update({n: a(n, "pets") for n in range(4, 6)})
-    assignments.update({n: a(n) for n in range(6, 20)})
-    hints = tree_hints(assignments, labels)
-    assert set(hints["empty"]) == {"dogs", "cars"}
-    assert hints["broad"] == [("pets", 0.3)]  # 6 of 20 items
-    # cats/pets and animals/pets overlap; cats/animals do not count, one is the other's ancestor
-    assert [(x, y) for x, y, _, _ in hints["overlap"]] == [("animals", "pets"), ("cats", "pets")]
-    assert hints["sizes"]["cats"] == 4
+    run = score_items(fake("gemini", flaky), ITEMS, T, shortlist={i.id: ["food", "mcp"] for i in ITEMS})
+    assert run.failed_ids == ["c"] and run.scores["c"] == {"mcp": 0.05} and run.scores["b"]["food"] == 0.95
+    with pytest.raises(JevError):
+        score_items(fake("gemini", lambda *_: None), ITEMS, T)
+
+
+def test_limits_and_bad_input():
+    calls = []
+    with pytest.raises(BudgetExceeded):
+        score_items(fake("gemini", by_word, calls), ITEMS, T, max_usd=0.0000001)
+    assert calls == []
+    with pytest.raises(ValueError, match="nope"):
+        score_items(fake("gemini", by_word), ITEMS, T, shortlist={"a": ["nope"]})
+    with pytest.raises(ValueError, match="kind"):
+        score_items(fake("gemini", by_word), ITEMS, T, kind="maybe")
+    assert score_items(fake("gemini", by_word), [], T).scores == {}
