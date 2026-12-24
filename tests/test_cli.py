@@ -6,6 +6,7 @@ import pytest
 
 from constella import cli, viz
 from constella.core.discover import CHARS_PER_TOKEN
+from constella.core.groups import drill
 from constella.trace import read_trace
 
 from .core.corpus import TOPICS, corpus
@@ -91,6 +92,15 @@ def test_a_group_can_be_grouped_again(ws, capsys):
     assert "g0.0  n=" in capsys.readouterr().out
     with pytest.raises(SystemExit, match="no group '99'"):
         cli.main(["overview", "-w", str(ws), "--group", "99"])
+
+
+def test_a_group_of_a_group_can_be_shown(ws, capsys):
+    items, vectors = corpus()
+    size = drill(vectors, [i.id for i in items], "0.0").size
+    capsys.readouterr()
+    cli.main(["overview", "-w", str(ws), "--group", "0.0"])
+    out = capsys.readouterr().out
+    assert out.startswith(f"{size} items in ") and "g0.0.0  n=" in out
 
 
 def test_score_refuses_to_pass_the_limit_before_sending(ws, taxonomy, api):
