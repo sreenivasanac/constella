@@ -81,7 +81,7 @@ def _knn_graph(v: np.ndarray, n_neighbors: int) -> tuple[Any, list[float]]:
     pairs, cosines = [], []
     for start in range(0, n, KNN_BLOCK_ROWS):
         sims = v[start : start + KNN_BLOCK_ROWS] @ v.T
-        rows = np.arange(start, start + len(sims))
+        rows = np.arange(start, start + len(sims), dtype=np.int64)  # a pair's number passes 32 bits from 46,341 rows
         sims[rows - start, rows] = -np.inf  # an item is not its own neighbour
         near = np.argpartition(-sims, near_count - 1, axis=1)[:, :near_count]
         cosines.append(np.take_along_axis(sims, near, axis=1).ravel())
@@ -92,7 +92,8 @@ def _knn_graph(v: np.ndarray, n_neighbors: int) -> tuple[Any, list[float]]:
     edges, edge_of = np.unique(np.concatenate(pairs), return_inverse=True)
     weights = np.full(len(edges), MIN_EDGE_WEIGHT)
     np.maximum.at(weights, edge_of, np.concatenate(cosines))
-    return igraph.Graph(n=n, edges=np.column_stack(np.divmod(edges, n)).tolist()), weights.tolist()
+    graph = igraph.Graph(n=n, edges=np.column_stack(np.divmod(edges, n)).tolist(), directed=False)
+    return graph, weights.tolist()
 
 
 def _leiden(graph, weights: list[float], resolution: float, seed: int) -> np.ndarray:
