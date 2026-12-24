@@ -2,7 +2,7 @@
 
 A Python library for organising saved items (bookmarks, posts, email threads, notes) into categories and facets, for people who build agents or apps that hold a few thousand of them. An agent reads a small overview and writes the categories. A cheap decision API then checks each item against its nearest categories, so no large model has to read every item.
 
-1. **Group to select.** Items are cut into at most 40 groups by embedding. A card shows each group's size, distinctive terms and a few samples. A group helps you choose items and is never applied as a label.
+1. **Group to select.** Items are cut into about 40 groups by embedding, with Leiden on a graph of nearest neighbours. A card shows each group's size, distinctive terms and a few samples. A group helps you choose items and is never applied as a label.
 2. **Write a taxonomy.** Categories form a tree of any depth. An item sits in one of them unless you raise `max_categories`. Facets are flat lists beside it, such as kind or status. Each entry has a one-line description that the scorer reads literally.
 3. **Check every label per item.** A [decision API](#decision-apis) returns a probability for each item and candidate. `assign()` turns those, an agent's proposals and a person's decisions into one result. What a person decided always stands.
 
@@ -60,6 +60,8 @@ uv run constella render -w ws                            # a PNG map; needs `uv 
 ```
 
 ## Library
+
+`group(vectors, ids, k=...)` aims for `k` groups and may return a few more or fewer. It tries several resolutions to get there, which takes about 4 seconds for 8,000 items. With `resolution=` it runs once, in about 1 second.
 
 The host brings the vectors and keeps the results; the core never touches a network or a database.
 
@@ -147,8 +149,8 @@ experiments/          scripts behind agentic_development_docs/experiments
 tests/                uv run pytest (offline)
 ```
 
-The design is in `agentic_development_docs/project_design_plan/design_plan_v14.md`. The clustering experiment there found Leiden more stable than the K-means shipped now; it is a candidate for a later version.
+The design is in `agentic_development_docs/project_design_plan/design_plan_v14.md`. Leiden was chosen over K-means after a comparison on 7,988 real items, in `agentic_development_docs/experiments/phase1a_clustering_bakeoff.md`.
 
 Nothing is deployed: this is a library.
 
-MIT licence.
+Constella's own code is under the MIT licence. Two packages it needs for grouping, `leidenalg` and `igraph`, are under the GPL. If you distribute an application that bundles them, the GPL's terms apply to that distribution.
