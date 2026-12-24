@@ -128,3 +128,13 @@ def test_the_map_names_what_to_install(ws, monkeypatch):
     with pytest.raises(SystemExit) as stop:
         cli.main(["render", "-w", str(ws)])
     assert str(stop.value) == viz.INSTALL_HINT and "uv sync --extra viz" in viz.INSTALL_HINT
+
+
+def test_new_vectors_put_the_old_category_vectors_out_of_use(ws, taxonomy, api):
+    cli.main(["embed", str(ws.parent / "items.jsonl"), "-w", str(ws), "--vectors", str(ws.parent / "v.npy")])
+    for command in (["overview"], ["score"]):
+        with pytest.raises(SystemExit, match="apply-taxonomy"):
+            cli.main([*command, "-w", str(ws)])
+    assert not api
+    cli.main(["apply-taxonomy", str(ws.parent / "taxonomy.json"), "-w", str(ws), "--vectors", str(ws.parent / "c.npy")])
+    cli.main(["overview", "-w", str(ws)])

@@ -103,7 +103,7 @@ def _tokens(html: str) -> Iterator[tuple[str, str, str]]:
             continue
         yield "tag", tag, html[name.end() : min(end, name.end() + MAX_TAG_CHARS)]
         if tag in RAW_TEXT:
-            close = re.compile(rf"</{tag}", re.I).search(html, at)
+            close = re.compile(rf"</{tag}(?=[\s/>])", re.I).search(html, at)
             yield "text", "", html[at : close.start() if close else len(html)]
             if not close:
                 return

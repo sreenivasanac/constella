@@ -200,3 +200,12 @@ def test_a_page_built_by_script_that_only_says_the_sites_name_is_empty():
     thin, about = run(net, ["https://acme.test/post/1", "https://acme.test/about"])
     assert (thin.status, thin.title, thin.evidence_line()) == ("empty", None, None)
     assert (about.status, about.title) == ("ok", "Acme")
+
+
+def test_a_github_page_is_read_when_the_api_is_no_use():
+    web = {"github.com/o/r": (200, HTML, html("o/r: bees"))}
+    for reply in (api([1]), (200, HTML, b"<html>")):
+        assert run(FakeNet(pages=web | {"api.github.com/repos/o/r": reply}), "https://github.com/o/r")[0].title == "o/r: bees"
+    net = FakeNet(pages=web | {"api.github.com/repos/o/r": api(REPO)})
+    assert run(net, "https://github.com/o/r", allow=lambda u: "api." not in u)[0].title == "o/r: bees"
+    assert len(net.requests) == 1  # the refused address was never asked

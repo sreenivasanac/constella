@@ -181,8 +181,9 @@ def test_invariants(scores, decisions, proposals, choice, cap, accept, rnd):
     pins = {t: d for (kind, t), d in latest.items() if kind == "category" and d.decision == "pinned"}
     states = [d for (kind, _), d in latest.items() if kind == "state"]
     placed = {m.category_stable_id: m for m in a.categories}
-    if not states or (pins and max(order[id(d)] for d in pins.values()) > order[id(states[0])]):
-        assert {t for t, m in placed.items() if m.source == "human"} == set(pins)
+    standing = {t for t, d in pins.items() if not states or order[id(d)] > order[id(states[0])]}  # the later of a state and a pin wins
+    if standing or not states:
+        assert {t for t, m in placed.items() if m.source == "human"} == standing
     else:
         assert not placed and a.derived_disposition in (states[0].pinned_state, "facet_only")
 
@@ -229,3 +230,22 @@ def test_categories_and_facets_are_shortlisted_separately():
     out = shortlist_criteria(["i"], items, criteria, vectors, n_categories=1, n_facet_values=2)
     assert out == {"i": ["mcp", "repo", "video"]}
     assert shortlist_criteria(["i"], items, criteria, vectors, n_categories=1)["i"] == ["mcp", *VALUES]
+
+
+@pytest.mark.parametrize("kind, target", [("category", "repo"), ("category", "format"), ("facet_value", "mcp"), ("facet_value", "format")])
+@pytest.mark.parametrize("decision", ["pinned", "rejected"])
+def test_a_decision_must_name_a_node_of_its_own_kind(kind, target, decision):
+    with pytest.raises(ValueError, match="is not a"):
+        run(human_decisions=[HumanDecision("i", kind, target, decision=decision)])
+
+
+def test_a_state_ends_the_pins_made_before_it():
+    assert run(human_decisions=[pin("mcp", at="2026-01-01"), state("unplaced", "2026-01-02"), pin("food", at="2026-01-03")])[1] == [("food", "primary", H)]
+
+
+def test_an_item_that_was_not_read_in_full_is_not_called_unplaced():
+    scores = {"i": {"food": 0.1}, "j": {"food": 0.1}}
+    out = assign(scores, T, classification_hashes={"j": "h"})
+    assert (out["i"].derived_disposition, out["i"].evaluated_hash, out["j"].derived_disposition) == ("unscored", None, "unplaced")
+    assert assign(scores, T)["i"].derived_disposition == "unplaced"  # nothing was said about hashes
+    assert run({"food": 0.1}, human_decisions=[state("unplaced")], classification_hashes={})[0].derived_disposition == "unplaced"

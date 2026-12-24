@@ -30,7 +30,7 @@ class ScoreRun:
 
     scores: dict[str, dict[str, float]] = field(default_factory=dict)
     choice_selections: dict[str, str] = field(default_factory=dict)
-    classification_hashes: dict[str, str] = field(default_factory=dict)
+    classification_hashes: dict[str, str] = field(default_factory=dict)  # only for items whose every question was answered
     withheld_ids: list[str] = field(default_factory=list)  # sensitive, and the provider is not on this computer
     failed_ids: list[str] = field(default_factory=list)  # at least one question got no answer; asking again retries only those
     spend: Spend = field(default_factory=Spend)
@@ -119,6 +119,8 @@ async def score_items_async(
             run.choice_selections[item_id] = answer.selected
             run.scores[item_id].update({k: p for k, p in (answer.option_probabilities or {}).items() if k != NONE_CHOICE_KEY})
     run.failed_ids = list(failed)
+    for item_id in failed:  # not read in full: without a hash it is asked again, and is not taken for "nothing fits"
+        run.classification_hashes.pop(item_id, None)
     return run
 
 

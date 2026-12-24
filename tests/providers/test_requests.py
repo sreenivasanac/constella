@@ -81,7 +81,7 @@ def test_names_that_clash_or_run_long_stay_unique():
                  option_names={"a": long + "/Leaf", "b": "Other" + long + "/Leaf", "c": "uncategorized", "d": "D"})
     names = q.wire_names()
     assert len(set(names.values())) == 5 and all(len(n) <= 128 for n in names.values())
-    assert names["a"].endswith("/Leaf") and names["d"] == "D" and names[NONE_CHOICE_KEY] == "uncategorized (2)"
+    assert names["a"].endswith("/Leaf") and names["d"] == "D" and (names["c"], names[NONE_CHOICE_KEY]) == ("uncategorized (2)", "uncategorized")
     assert q.wire_names() == names
 
 

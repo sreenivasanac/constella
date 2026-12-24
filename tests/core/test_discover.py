@@ -116,3 +116,7 @@ def test_near_dupes_across_blocks_match_a_full_comparison():
 def test_one_group_is_described_by_its_commonest_words():
     chess = [i for i in ITEMS if i.id.startswith("chess")]
     assert terms(chess, group(VECTORS[36:48], [i.id for i in chess], k=1))[0][0] == "chess"
+
+
+def test_grep_with_a_limit_of_nothing():
+    assert grep([Item("a", "bees")], "bees", limit=0) == [] and len(grep([Item("a", "bees")], "bees", limit=1)) == 1

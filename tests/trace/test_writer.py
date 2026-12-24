@@ -134,3 +134,9 @@ def test_list_runs(tmp_path):
     runs = {r["run_id"]: r for r in list_runs(tmp_path)}
     assert set(runs) == {"a", "b", "c"} and runs["a"]["usd"] == 0.25 and runs["a"]["status"] == "done" and runs["c"]["status"] == "no end recorded"
     assert datetime.fromisoformat(runs["a"]["last"]) and list_runs(tmp_path / "none") == []
+
+
+def test_spend_that_is_not_a_number_is_left_out(tmp_path):
+    with RunTrace(tmp_path, "r") as trace:
+        trace.step("score", "Check", spend={"usd": float("nan"), "input_tokens": float("inf"), "requests": True, "asked": 3})
+    assert read_trace(tmp_path / "r" / "trace.jsonl")["steps"][0]["spend"] == {"asked": 3}

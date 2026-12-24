@@ -29,7 +29,9 @@ def tree_hints(assignments: Mapping[str, Assignment], taxonomy: Taxonomy) -> dic
     members: dict[str, set] = {c.stable_id: set() for c in tree.categories}
     for item_id, a in assignments.items():
         for sid in a.category_ids():
-            members.setdefault(sid, set()).add(item_id)
+            live = taxonomy.resolve(sid)  # the assignment may be older than a merge or a delete
+            if live in members:
+                members[live].add(item_id)
     total = len(assignments) or 1
     overlap = []
     for a, b in combinations(sorted(s for s, m in members.items() if m), 2):
@@ -49,10 +51,12 @@ def tree_hints(assignments: Mapping[str, Assignment], taxonomy: Taxonomy) -> dic
 def diagnose(assignments: Mapping[str, Assignment], taxonomy: Taxonomy) -> dict:
     """Counts by outcome, source and facet value, the categories that most often just miss, and ``tree_hints``."""
     values = Counter({sid: 0 for sid in taxonomy.values})
-    values.update(m.facet_value_stable_id for a in assignments.values() for ms in a.facets.values() for m in ms)
+    held = (taxonomy.resolve(m.facet_value_stable_id) for a in assignments.values() for ms in a.facets.values() for m in ms)
+    values.update(sid for sid in held if sid in taxonomy.values)  # an assignment may be older than a merge or a delete
     found = Counter(a.derived_disposition for a in assignments.values())
     # near misses matter where nothing was accepted: they say which category is described too narrowly
-    near = Counter(a.near_misses[0][0] for a in assignments.values() if a.near_misses and not a.categories)
+    missed = ([sid for old, _ in a.near_misses if (sid := taxonomy.resolve(old))] for a in assignments.values() if not a.categories)
+    near = Counter(sids[0] for sids in missed if sids)
     return {
         "items": len(assignments),
         "dispositions": {d: found[d] for d in DISPOSITIONS},

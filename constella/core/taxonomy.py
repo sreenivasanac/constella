@@ -215,18 +215,30 @@ class Taxonomy:
         else:
             joined = replace(survivor, values=(*survivor.values, *(replace(v, facet_stable_id=into) for v in node.values)))
             edited = self._with(facets=[f for f in self._with_facet(joined) if f.stable_id != stable_id], retired=[gone])
-        return self._carry(edited, stable_id, into, tuple(human_decisions))
+        return self._carry(edited, stable_id, into, self._followed(human_decisions))
+
+    def _followed(self, decisions: Iterable[HumanDecision]) -> tuple[HumanDecision, ...]:
+        """The decisions with each target that was merged earlier replaced by the node that stands for it now."""
+        out = []
+        for d in decisions:
+            live = d.target_stable_id and self.resolve(d.target_stable_id)
+            if live and live != d.target_stable_id:
+                value = self.values.get(live)
+                d = replace(d, target_stable_id=live, facet_stable_id=value.facet_stable_id if value else d.facet_stable_id)
+            out.append(d)
+        return tuple(out)
 
     def _carry(self, edited: Taxonomy, source: str, survivor: str, decisions: tuple[HumanDecision, ...]) -> TaxonomyEdit:
         """Point decisions about ``source`` at the survivor, and report the ones that then disagree."""
         current = current_decisions(decisions)
+        position = {id(d): n for n, d in enumerate(decisions)}  # equal decisions may repeat, so not decisions.index()
         superseded, conflicts = set(), []
         for (item_id, kind, target), mine in current.items():
             theirs = current.get((item_id, kind, survivor))
             if target != source or theirs is None:
                 continue
             # one node now carries both verdicts: the later stays, and a real disagreement goes to a person
-            keep = max((mine, theirs), key=lambda d: (d.when, decisions.index(d)))
+            keep = max((mine, theirs), key=lambda d: (d.when, position[id(d)]))
             superseded |= {id(d) for d in decisions if (d.item_id, d.target_kind) == (item_id, kind) and d.target_stable_id in (source, survivor) and d is not keep}
             if (mine.decision, mine.role) != (theirs.decision, theirs.role):
                 conflicts.append(DecisionConflict(item_id, survivor, (mine, theirs)))
@@ -254,7 +266,7 @@ class Taxonomy:
     def delete(self, stable_id: str, human_decisions: Iterable[HumanDecision] = (), redirect_stable_id: str | None = None) -> TaxonomyEdit:
         """Retire a node. With a redirect this is a merge. Without one it is refused while the node has children
         or a person has pinned an item to it; rejections of it stay on record and do nothing."""
-        decisions = tuple(human_decisions)
+        decisions = self._followed(human_decisions)
         if redirect_stable_id is not None:
             return self.merge(stable_id, redirect_stable_id, decisions)
         node = self.node(stable_id)

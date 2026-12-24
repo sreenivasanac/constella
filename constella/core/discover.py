@@ -209,6 +209,8 @@ def grep(items: Sequence[Item], pattern: str, *, regex: bool = False, ignore_cas
     find = re.compile(pattern if regex else re.escape(pattern), re.I if ignore_case else 0)
     hits = []
     for item in items:
+        if limit is not None and len(hits) >= limit:
+            break
         evidence = "\n".join((*evidence_lines(item), str(item.meta.get("agent_note") or "")))
         for name, text in (("title", item.title or ""), ("text", item.text), ("evidence", evidence)):
             m = find.search(text)
@@ -216,8 +218,6 @@ def grep(items: Sequence[Item], pattern: str, *, regex: bool = False, ignore_cas
                 start, end = max(0, m.start() - SNIPPET_CHARS), min(len(text), m.start() + SNIPPET_CHARS)
                 hits.append(Hit(item.id, name, None if item.sensitive else _flat(text[start:end])))
                 break
-        if limit and len(hits) >= limit:
-            break
     return hits
 
 

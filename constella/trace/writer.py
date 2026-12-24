@@ -7,6 +7,7 @@ is not recognised, so whoever writes a reason must keep private details out of i
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import secrets
@@ -122,7 +123,7 @@ class RunTrace:
         line = {"kind": "step", "seq": step.seq, "status": status, "at": step.at, "logged": _now(), "tool": step.tool, "reason": redact_reason(step.reason),
                 "params": self._redact.mapping(step.params), "counts": self._redact.mapping(step.counts), "item_ids": shown, "items_total": len(ids)}
         spend = asdict(step.spend) if is_dataclass(step.spend) else step.spend or {}
-        line["spend"] = {k: spend[k] for k in SPEND_KEYS if isinstance(spend.get(k), (int, float))}
+        line["spend"] = {k: spend[k] for k in SPEND_KEYS if isinstance(n := spend.get(k), (int, float)) and not isinstance(n, bool) and math.isfinite(n)}
         if timed and status != "running":
             line["ms"] = round((time.perf_counter() - step.started) * 1000)
         if error is not None:

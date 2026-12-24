@@ -71,3 +71,8 @@ def test_hostile_markup_is_read_in_linear_time(piece):
 def test_any_text_is_read_without_an_error(html):
     title_and_description(read_signals(html))
     title_and_description(read_signals(f'<script type="application/ld+json">{html}</script><title>{html}</title>'))
+
+
+def test_only_the_whole_closing_tag_ends_a_script():
+    page = '<script>x = "</scripted><title>Fake</title>"</script ><title>Real</title>'
+    assert read_signals(page).title == "Real"

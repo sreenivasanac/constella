@@ -269,7 +269,7 @@ function skeleton() {
 function draw() {
   notices();
   if (!trace) {
-    if (unreachable) { $("steps").replaceChildren(); $("head").hidden = true; message("Can't reach the local server.", "Retry", ask); }
+    if (unreachable) { $("steps").replaceChildren(); $("head").hidden = $("filters").hidden = true; message("Can't reach the local server.", "Retry", ask); }
     return;
   }
   const list = $("steps");
@@ -287,9 +287,9 @@ function draw() {
   select.value = view.tool;
   $("status").value = view.status;
   let shown = 0;
-  for (const step of trace.steps) {
+  for (const [n, step] of trace.steps.entries()) {
     let row = rows.get(step.seq);
-    if (!row) { rows.set(step.seq, row = newRow(step)); list.append(row.li); }
+    if (!row) { rows.set(step.seq, row = newRow(step)); list.insertBefore(row.li, list.children[n] || null); }
     fillRow(row, step);
     const visible = matches(step), open = view.step === step.seq;
     row.li.hidden = !visible;

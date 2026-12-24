@@ -1,3 +1,4 @@
+import asyncio
 import json
 
 import httpx
@@ -106,3 +107,38 @@ def test_evidence_and_notes_are_added_beside_the_text():
     assert scoring_text(with_evidence(Item("2", "t", meta={"evidence": ["given"]}), ["new"])) == "t\ngiven\nnew"
     with pytest.raises(ValueError, match="200"):
         annotate(item, "n" * 201)
+
+
+@pytest.mark.parametrize("content", [[{"type": "text", "text": "hi"}], 7, {"lines": {}}])
+def test_content_that_is_not_text_costs_only_its_own_batch(content):
+    def reply(items):
+        return content if items[0]["text"].endswith("0") else json.dumps({"lines": {"1": "Fine."}})
+
+    run = describe(ITEMS[:2], URL, "m", PRICES, batch_size=1, dry_run=False, transport=server([], reply))
+    assert run.lines == {"1": "Fine."} and run.skipped_ids == ["0"]
+
+
+@pytest.mark.parametrize("usage", [{"prompt_tokens": None, "completion_tokens": None}, {"prompt_tokens": "12"}, [], {"prompt_tokens": -5, "completion_tokens": True}])
+def test_unusable_usage_is_charged_as_the_worst_case(usage):
+    def handle(request):
+        return httpx.Response(200, json={"choices": [{"message": {"content": '{"lines": {"1": "Fine."}}'}}], "usage": usage})
+
+    run = describe(ITEMS[:1], URL, "m", PRICES, dry_run=False, transport=httpx.MockTransport(handle))
+    assert run.lines == {"0": "Fine."} and run.usd == pytest.approx(describe(ITEMS[:1], URL, "m", PRICES).usd)
+
+
+def test_describe_works_inside_a_running_event_loop():
+    async def host():
+        return describe(ITEMS[:1], URL, "m", PRICES, dry_run=False, transport=server([]))
+
+    assert asyncio.run(host()).lines == {"0": "About thing number 0"}
+
+
+def test_the_worst_case_holds_for_text_that_takes_a_token_a_byte():
+    text = "1a" * 900
+    assert describe([Item("x", text)], URL, "m", (1.0, 0.0)).usd * 1e6 >= len(text)
+
+
+def test_one_reply_per_request():
+    with pytest.raises(ValueError, match="n"):
+        describe(ITEMS, URL, "m", PRICES, extra_body={"n": 8})

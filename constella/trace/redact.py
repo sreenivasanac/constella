@@ -8,6 +8,7 @@ import re
 from collections.abc import Mapping
 
 REASON_CHARS = 300
+MAX_REASON_INPUT = 2000  # what is searched for private text; the patterns are slow on a pasted page
 MAX_IDS = 50
 MAX_ENTRIES = 50  # entries of one mapping or list
 MAX_DEPTH = 3
@@ -34,10 +35,14 @@ def has_private_shape(text: str) -> bool:
 
 def redact_reason(text: str) -> str:
     """One line of at most 300 characters. The replacements come first, so a cut cannot leave half a secret behind."""
-    text = " ".join(str(text).split())
+    text = str(text)
+    long = len(text) > MAX_REASON_INPUT
+    if long:  # up to the last whole word, so that no half of a secret escapes the patterns
+        text = text[: next((n for n in range(MAX_REASON_INPUT, 0, -1) if text[n - 1].isspace()), 0)]
+    text = " ".join(text.split())
     for pattern, stand_in in ((LINK, "[link]"), (SECRET, "[secret]"), (EMAIL, "[email]")):
         text = pattern.sub(stand_in, text)
-    return text if len(text) <= REASON_CHARS else text[: REASON_CHARS - 1].rstrip() + "…"
+    return text if len(text) <= REASON_CHARS and not long else text[: REASON_CHARS - 1].rstrip() + "…"
 
 
 class Redactor:

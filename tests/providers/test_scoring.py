@@ -85,3 +85,13 @@ def test_limits_and_bad_input():
     with pytest.raises(ValueError, match="kind"):
         score_items(fake("gemini", by_word), ITEMS, T, kind="maybe")
     assert score_items(fake("gemini", by_word), [], T).scores == {}
+
+
+def test_an_item_with_a_refused_question_is_asked_again_and_not_called_unplaced():
+    def refuses_mcp(name, q, shared):
+        return None if "MCP" in q["instructions"] else {"type": "noul", "noul": 0.95 if "Food" in q["instructions"] and "food" in shared else 0.05}
+
+    run = score_items(fake("gemini", refuses_mcp), ITEMS[:2], T, shortlist={"a": ["mcp", "food"], "b": ["mcp", "food"]})
+    assert run.failed_ids == ["a", "b"] and run.classification_hashes == {}
+    out = assign(run.scores, T, classification_hashes=run.classification_hashes)
+    assert out["a"].derived_disposition == "unscored" and out["b"].derived_disposition == "placed" and out["b"].evaluated_hash is None

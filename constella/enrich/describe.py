@@ -18,6 +18,7 @@ from dataclasses import dataclass, field, replace
 import httpx
 
 from constella._local import is_loopback_url
+from constella._sync import run as _run
 from constella.core.models import Item
 from constella.core.text import NOTE_CHARS, scoring_text, with_hashes
 
@@ -28,8 +29,6 @@ CONCURRENCY = 4
 TIMEOUT_S = 120.0
 RETRIES = 2
 RETRY_STATUS = {429, 500, 502, 503, 504}
-# Used for the worst case, so they err high: English is nearer 4 bytes a token, and other scripts take 2 or 3 bytes a character.
-WORST_BYTES_PER_TOKEN = 2
 OUTPUT_TOKENS_PER_ITEM = 100
 OUTPUT_TOKENS_BASE = 50
 
@@ -113,9 +112,11 @@ def _body(texts: Sequence[str], model: str, limit_field: str, extra: Mapping) ->
             "response_format": {"type": "json_object"}, limit_field: OUTPUT_TOKENS_BASE + OUTPUT_TOKENS_PER_ITEM * len(texts), **extra}
 
 
-def _parse(content: str, count: int) -> dict[int, str]:
+def _parse(content, count: int) -> dict[int, str]:
     """{position: line} for the items the model answered. A number it made up is ignored."""
-    content = re.sub(r"^\s*```(?:json)?|```\s*$", "", content or "")
+    if not isinstance(content, str):  # some gateways send a list of blocks
+        return {}
+    content = re.sub(r"^\s*```(?:json)?|```\s*$", "", content)
     try:
         lines = json.loads(content)["lines"]
         pairs = lines.items()
@@ -126,6 +127,13 @@ def _parse(content: str, count: int) -> dict[int, str]:
         if str(n).isdecimal() and 1 <= int(n) <= count and isinstance(line, str) and line.strip():
             out[int(n) - 1] = " ".join(line.split())[:LINE_CHARS]
     return out
+
+
+def _count(reply: dict, name: str, worst: int) -> int:
+    """How many tokens the server says it used. One that does not say is taken to have used the most it could."""
+    usage = reply.get("usage")
+    n = usage.get(name) if isinstance(usage, Mapping) else None
+    return n if isinstance(n, int) and not isinstance(n, bool) and n >= 0 else worst
 
 
 async def describe_async(
@@ -154,6 +162,8 @@ async def describe_async(
     """
     if batch_size < 1:
         raise ValueError("batch_size must be at least 1")
+    if (extra_body or {}).get("n", 1) != 1:
+        raise ValueError("extra_body cannot ask for n replies: each is paid for and only the first is read")
     local = is_loopback_url(base_url)
     if not local and not base_url.startswith("https://"):
         raise ValueError("an endpoint on another computer must use https")
@@ -184,8 +194,9 @@ async def describe_async(
     def cost(tokens_in: float, tokens_out: float) -> float:
         return (tokens_in * prices[0] + tokens_out * prices[1]) / 1e6
 
-    def worst(body: dict) -> tuple[float, int]:
-        return len(json.dumps(body["messages"], ensure_ascii=False).encode("utf-8", "replace")) / WORST_BYTES_PER_TOKEN, body[output_limit_field]
+    def worst(body: dict) -> tuple[int, int]:
+        # a token is at least one byte. English is nearer four, so the real cost is usually well below this
+        return len(json.dumps(body["messages"], ensure_ascii=False).encode("utf-8", "replace")), body[output_limit_field]
 
     bodies = [_body([texts[k] for k in batch], model, output_limit_field, extra_body or {}) for batch in batches]
     if dry_run:
@@ -214,9 +225,8 @@ async def describe_async(
                 return
             finally:
                 reserved -= most
-            usage = data.get("usage") or {}
-            guess_in, guess_out = worst(body)  # a server that reports no usage is charged the worst case
-            tokens = usage.get("prompt_tokens", int(guess_in)), usage.get("completion_tokens", guess_out)
+            guess_in, guess_out = worst(body)
+            tokens = _count(data, "prompt_tokens", guess_in), _count(data, "completion_tokens", guess_out)
             run.requests += 1
             run.input_tokens += tokens[0]
             run.output_tokens += tokens[1]
@@ -235,7 +245,8 @@ async def describe_async(
                     run.skipped_ids += owners[key]
 
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
-    async with httpx.AsyncClient(headers=headers, timeout=TIMEOUT_S, transport=transport) as client:
+    # a proxy from the environment may sit on another computer, so a local service is asked directly
+    async with httpx.AsyncClient(headers=headers, timeout=TIMEOUT_S, transport=transport, trust_env=not local) as client:
         await asyncio.gather(*(send(batch, body) for batch, body in zip(batches, bodies)))
     return run
 
@@ -256,5 +267,5 @@ async def _post(client: httpx.AsyncClient, url: str, body: dict) -> dict:
 
 
 def describe(items: Sequence[Item], base_url: str, model: str, prices: tuple[float, float] | None = None, **options) -> DescribeRun:
-    """``describe_async`` for ordinary code. Inside a running event loop, await ``describe_async`` instead."""
-    return asyncio.run(describe_async(items, base_url, model, prices, **options))
+    """``describe_async`` for ordinary code. Inside a running event loop it works but blocks the loop: await ``describe_async`` there."""
+    return _run(describe_async(items, base_url, model, prices, **options))

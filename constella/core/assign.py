@@ -102,6 +102,8 @@ def _human(decisions: Iterable[HumanDecision], taxonomy: Taxonomy) -> _Human:
                 if d.decision == "pinned" and target not in taxonomy._redirects:
                     raise ValueError(f"item {d.item_id!r} is pinned to an unknown node {target!r}")
                 continue  # about a deleted node: nothing left to pin to or to keep out of
+            if live not in (taxonomy.tree.by_id if d.target_kind == "category" else taxonomy.values):
+                raise ValueError(f"item {d.item_id!r} has a decision about {target!r}, which is not a {d.target_kind}")
             if live != target:
                 d = HumanDecision(d.item_id, d.target_kind, live, d.facet_stable_id, d.decision, d.role, None, d.updated_at)
         followed.append(d)
@@ -110,10 +112,9 @@ def _human(decisions: Iterable[HumanDecision], taxonomy: Taxonomy) -> _Human:
     current = list(current_decisions(followed).values())
     pins = [d for d in current if d.target_kind == "category" and d.decision == "pinned"]
     state = next((d for d in current if d.target_kind == "state"), None)
-    if state and pins and max(map(latest, pins)) > latest(state):
-        state = None  # the person placed the item after setting it aside
-    elif state:
-        pins = []
+    if state:  # it ends the pins made before it, and a pin made after it ends the state
+        pins = [d for d in pins if latest(d) > latest(state)]
+        state = None if pins else state
     primaries = sorted((d for d in pins if d.role == "primary"), key=latest)[-1:]  # a newer primary replaces an older one
     rank = lambda d: 0 if d in primaries else 1 if d.role in ("primary", None) else 1 + ROLE_RANK[d.role]  # noqa: E731
     pins.sort(key=lambda d: (rank(d), d.target_stable_id))
@@ -209,7 +210,8 @@ def assign(
     suppress_ancestors when an item matches a node and its ancestor, keep the deeper one; human pins are exempt
     agent_proposals    labels an agent (or an import) set directly; they need no score and are not human pins
     choice_selections  {item id: winning option}; ``__none__`` means "looked, and no category fits"
-    classification_hashes  {item id: hash of the text that was scored}, stored as ``evaluated_hash``
+    classification_hashes  {item id: hash of the text that was scored}, stored as ``evaluated_hash``. When it is given,
+                       an item missing from it was not read in full: it keeps what was accepted, but is never "unplaced"
 
     An item nobody scored comes back "unscored", which is not the same as scored and rejected ("unplaced").
     """
@@ -244,6 +246,8 @@ def assign(
         categories = _place(human, candidates, cap, secondary)
         facets = _facets(row, proposals, taxonomy, human, facet_cutoff, automatic=not skipped)
 
+        # given hashes, an item without one was not read in full: some question about it got no answer
+        unlisted = UNHASHED if classification_hashes is None or human.state == "unplaced" else None
         evaluated = choice is not None or human.state == "unplaced" or any(t in taxonomy.tree.by_id for t in row)
         proposed_hash = next((p.evaluated_hash for p in proposals if p.evaluated_hash), None)
         under = [(t, p) for t, p in row.items() if p < accept and t in taxonomy.tree.by_id and _open(t, taxonomy, human)
@@ -252,7 +256,7 @@ def assign(
             item_id=item_id,
             categories=categories,
             facets=facets,
-            evaluated_hash=(hashes.get(item_id) or UNHASHED) if evaluated else proposed_hash,
+            evaluated_hash=(hashes.get(item_id) or unlisted) if evaluated else proposed_hash,
             skipped=skipped,
             doubtful_criterion_keys=[
                 *(f"cat:{taxonomy.path_or_slug(m.category_stable_id)}" for m in categories if _doubtful(m, doubtful_below)),

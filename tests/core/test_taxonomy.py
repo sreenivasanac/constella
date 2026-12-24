@@ -242,3 +242,21 @@ def test_models_are_frozen():
     with pytest.raises(dataclasses.FrozenInstanceError):
         taxonomy().tree.categories[0].name = "x"
     assert isinstance(taxonomy().tree.categories[0], Category)
+
+
+def test_merge_keeps_the_later_of_two_verdicts_when_one_was_given_twice():
+    held = (pin("i1", "rag"), pin("i1", "agents", decision="rejected"), pin("i1", "rag"))  # no dates: the last entry is the latest
+    edit = taxonomy().merge("rag", "agents", held)
+    assert {(d.target_stable_id, d.decision) for d in edit.human_decisions} == {("agents", "pinned")}
+
+
+def test_edits_follow_decisions_that_still_name_a_merged_node():
+    t = taxonomy().merge("rag", "agents").taxonomy  # the caller kept its decisions as they were
+    with pytest.raises(ValueError, match="pinned"):
+        t.delete("mcp", [pin("i1", "mcp")])
+    leaf = t.merge("mcp", "agents").taxonomy
+    with pytest.raises(ValueError, match="1 items are pinned"):
+        leaf.delete("agents", [pin("i1", "rag")])
+    assert leaf.delete("agents", [pin("i1", "rag"), pin("i1", "agents", decision="rejected")]).taxonomy.resolve("rag") is None
+    edit = leaf.merge("agents", "food", [pin("i1", "rag"), pin("i1", "food", decision="rejected")])
+    assert [d.target_stable_id for d in edit.human_decisions] == ["food"] and len(edit.conflicts) == 1

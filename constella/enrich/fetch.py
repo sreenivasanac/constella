@@ -202,10 +202,13 @@ class Fetcher:
         headers = {"Accept": "application/vnd.github+json"}
         if self._github_token and httpx.URL(api).host == GITHUB_API_HOST:
             headers["Authorization"] = f"Bearer {self._github_token}"
-        page = await self.get(api, headers)
-        if page.http_status != 200:
+        try:
+            page = await self.get(api, headers)
+            if page.http_status != 200:
+                return None
+            data = _json_object(page)
+        except _Stop:  # the host application refuses the API's address, or the reply is not what the API sends
             return None
-        data = _json_object(page)
         extra = [f"Topics: {', '.join(map(str, data['topics'][:10]))}" if data.get("topics") else None, f"Language: {data['language']}" if data.get("language") else None]
         text = ". ".join(p.rstrip(". ") for p in (data.get("description"), *extra) if p)
         return LinkMeta(url, "ok", _cut(f"GitHub repository {data.get('full_name') or f'{repo[1]}/{repo[2]}'}", TITLE_CHARS), _cut(text, DESCRIPTION_CHARS), str(safe))
@@ -239,12 +242,12 @@ async def _read(response: httpx.Response) -> bytes:
     if encoding not in ("identity", "gzip", ""):
         raise _Stop("error", "an encoding we did not ask for")
     unzip = zlib.decompressobj(31) if encoding == "gzip" else None
-    body = b""
+    body = bytearray()
     async for chunk in response.aiter_raw():
         body += unzip.decompress(chunk, MAX_BYTES - len(body)) if unzip else chunk
         if len(body) >= MAX_BYTES or (unzip and unzip.eof):
             break
-    return body[:MAX_BYTES]
+    return bytes(body[:MAX_BYTES])
 
 
 async def fetch_many(urls: Iterable[str], *, allow: Callable[[str], bool] | None = None, github_token: str | None = None, **session) -> list[LinkMeta]:

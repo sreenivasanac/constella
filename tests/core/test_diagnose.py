@@ -1,6 +1,6 @@
 from constella.core.assign import assign
 from constella.core.diagnose import audit_sample, diagnose, tree_hints
-from constella.core.models import HumanDecision
+from constella.core.models import Assignment, CategoryMatch, FacetMatch, HumanDecision
 
 from .trees import cat, taxonomy
 
@@ -52,3 +52,15 @@ def test_audit_sample_is_seeded_and_reaches_small_categories():
 def test_new_categories_show_up():
     t = T.add(cat("new", "New"))
     assert "new" in tree_hints(spread(), t)["empty"]
+
+
+def test_assignments_from_before_a_merge_or_a_delete():
+    t = taxonomy().merge("rag", "agents").taxonomy.delete("travel").taxonomy.delete("video").taxonomy
+    old = {
+        "a": Assignment("a", [CategoryMatch("rag", "primary"), CategoryMatch("travel", "secondary")], {"format": [FacetMatch("format", "video")]}),
+        "b": Assignment("b", [CategoryMatch("agents", "primary")]),
+        "c": Assignment("c", near_misses=[("travel", 0.7), ("rag", 0.6)], evaluated_hash="h"),
+    }
+    found = diagnose(old, t)
+    assert found["hints"]["sizes"]["agents"] == 2 and "travel" not in found["hints"]["sizes"] and "rag" not in found["hints"]["sizes"]
+    assert found["facet_values"] == {"repo": 0, "kosha": 0, "tots": 0} and found["near_misses"] == [("agents", 1)]

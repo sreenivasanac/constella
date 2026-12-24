@@ -3,7 +3,9 @@ import json
 import httpx
 import pytest
 
+from constella.core.models import NONE_CHOICE_KEY
 from constella.providers import Answer, DiskCache, Jev, JevError, Question, ask_cached, cache_key, estimate
+from constella.providers.jev import CHARS_PER_TOKEN, MAX_RETRIES, NONE_WIRE_NAME, PROVIDERS
 
 Q = Question("noul", "Is this about cats?")
 
@@ -102,7 +104,7 @@ def provider_server(calls, provider):
             elif provider == "gemini":
                 out[name] = {"type": "score", "score": 1.5, "confidence": 0.4, "probabilities": {"0": 0.2, "1": 0.1, "2": 0.7}}
             else:
-                out[name] = {"type": "score", "name": name, "score": 1.5, "confidence": 0.4, "probabilities": [{"value": i} for i in range(3)]}
+                out[name] = {"type": "score", "name": name, "score": 1.5, "confidence": 0.4, "probabilities": [{"value": i, "label": "x", "probability": x} for i, x in enumerate((0.2, 0.1, 0.7))]}
         if provider == "gemini":
             return httpx.Response(200, json={"answers": out, "usage": {"total_input_tokens": 1000}})
         return httpx.Response(200, json={"answers": list(out.values()),
@@ -119,6 +121,7 @@ def test_other_providers_get_their_own_request_shape_and_price(provider):
     score = Question("score", "How good?", levels=("bad", "ok", "good"))
     answers, spend = jev.ask([(Q, 1, "a cat"), (q2, 1, "a cat"), (score, 1, "a cat"), (Q, 2, "a dog")], by="item")
     assert [a.value for a in answers] == [0.9, 0.9, 0.75, 0.1] and answers[2].confidence == 0.4
+    assert answers[2].level_probabilities == (0.2, 0.1, 0.7)
     headers, body = calls[0]
     assert body["model"] == ("gemini-decision-2" if provider == "gemini" else "gpt-6-luna")
     if provider == "gemini":
@@ -209,3 +212,40 @@ def test_fastino_sends_the_system_one_shape_and_reads_its_weighted_score():
     assert headers["authorization"] == "Bearer k" and body["model"] == "fastino/GLiDE" and body["state"] == "a cat"
     assert spend.usd == pytest.approx(1000 * 0.04 / 1e6)
     assert estimate([(Q, n, "x") for n in range(10)], provider="fastino").requests == 1
+
+
+def test_no_wait_after_the_last_attempt(monkeypatch):
+    waits = []
+
+    async def sleep(seconds):
+        waits.append(seconds)
+
+    monkeypatch.setattr("constella.providers.jev.asyncio.sleep", sleep)
+    jev = Jev(api_key="k", transport=httpx.MockTransport(lambda r: httpx.Response(429, headers={"retry-after": "10"})))
+    with pytest.raises(JevError, match="429"):
+        jev.ask([(Q, 1, "a cat")])
+    assert waits == [10.0] * MAX_RETRIES
+
+
+def test_the_abstention_keeps_its_name_beside_a_category_called_the_same():
+    options = {"c1": "Not filed yet.", NONE_CHOICE_KEY: "None fits."}
+    names = Question("choice", "Which?", options=options, option_names={"c1": NONE_WIRE_NAME}).wire_names()
+    assert names == {"c1": f"{NONE_WIRE_NAME} (2)", NONE_CHOICE_KEY: NONE_WIRE_NAME}
+
+
+@pytest.mark.parametrize("by", ["item", "question"])
+def test_criteria_count_towards_the_size_of_a_request(by):
+    long = [Question("noul", f"Is it {n}?", "y" * 4000, "n" * 4000) for n in range(100 if by == "item" else 1)]
+    pairs = [(q, 1, "x") for q in long] if by == "item" else [(long[0], n, "x") for n in range(100)]
+    calls = []
+    jev = Jev(api_key="k", provider="gemini", transport=provider_server(calls, "gemini"))
+    jev.ask(pairs, by=by)
+    assert sum(len(body["questions"]) for _, body in calls) == 100
+    assert all(len(json.dumps(body)) / CHARS_PER_TOKEN <= PROVIDERS["gemini"].max_tokens for _, body in calls)
+
+
+def test_a_usage_field_that_is_null_does_not_lose_the_answer():
+    def reply(request):
+        return httpx.Response(200, json={"answers": {"q0": {"type": "noul", "noul": 0.9}}, "usage": {"input_tokens": None, "input_tokens_details": {"cached_tokens": None}}})
+
+    assert Jev(api_key="k", transport=httpx.MockTransport(reply)).ask([(Q, 1, "a cat")])[0][0].value == 0.9

@@ -102,6 +102,8 @@ def load(ws: Path) -> tuple[list[Item], np.ndarray]:
 def load_taxonomy(ws: Path) -> tuple[Taxonomy, np.ndarray] | tuple[None, None]:
     if not (ws / "taxonomy.json").exists():
         return None, None
+    if not (ws / "criterion_vectors.npy").exists():
+        sys.exit("the items were embedded again since the categories were: run apply-taxonomy again")
     return read_taxonomy(ws / "taxonomy.json"), np.load(ws / "criterion_vectors.npy")
 
 
@@ -120,6 +122,7 @@ def cmd_embed(args):
         vectors = embed_texts([scoring_text(i) for i in items], args.provider, model)
     ws.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(args.items, ws / "items.jsonl")
+    (ws / "criterion_vectors.npy").unlink(missing_ok=True)  # may come from another model, whose numbers mean nothing beside these
     np.save(ws / "vectors.npy", vectors)
     # category descriptions must later be embedded with the same model as the items
     (ws / "config.json").write_text(json.dumps({"provider": args.provider, "model": model}))

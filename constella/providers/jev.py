@@ -15,7 +15,6 @@ import hashlib
 import json
 import os
 import random
-import threading
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal
@@ -23,6 +22,7 @@ from typing import Literal
 import httpx
 
 from constella._local import is_loopback_url
+from constella._sync import run as _run
 from constella.core.models import MAX_CHOICE_OPTIONS, NONE_CHOICE_KEY
 from constella.providers.cache import Answer, ScoreCache, call, is_async
 
@@ -115,9 +115,15 @@ class Question:
 
     def wire_names(self) -> dict[str, str]:
         """{option id: the name sent}: readable, short enough and unique. The same question always gets the same names."""
-        names, used = {}, set()
+        given = self.option_names or {}
+        # "none of these" keeps its plain name, so a category called the same is the one to get a number
+        none = (given.get(NONE_CHOICE_KEY) or NONE_WIRE_NAME)[-MAX_OPTION_NAME_CHARS:]
+        names, used = {}, {none} if NONE_CHOICE_KEY in (self.options or ()) else set()
         for option in self.options or ():
-            full = (self.option_names or {}).get(option) or (NONE_WIRE_NAME if option == NONE_CHOICE_KEY else option)
+            if option == NONE_CHOICE_KEY:
+                names[option] = none
+                continue
+            full = given.get(option) or option
             name, n = full[-MAX_OPTION_NAME_CHARS:], 1  # the end of a path is its most specific part
             while name in used:
                 n += 1
@@ -182,14 +188,19 @@ def _plan(pairs: Sequence[Pair], by: str, prov: Provider = PROVIDERS[DEFAULT_PRO
     for i, (q, item_id, text) in enumerate(pairs):
         buckets.setdefault(q if by == "question" else (item_id, text), []).append(i)
 
-    plans = []
+    plans, sizes = [], {}  # sizes: characters of each question as sent, worked out once
     for key, idxs in buckets.items():
-        shared = len(key.instructions if by == "question" else key[1]) / CHARS_PER_TOKEN
+        if by == "question":
+            criteria = len(json.dumps(key.criteria(), ensure_ascii=False)) if key.criteria() else 0  # some providers get them with every item
+            shared, frame = (len(key.instructions) + criteria) / CHARS_PER_TOKEN, len(json.dumps(_body(key, "", by), ensure_ascii=False)) + criteria
+        else:
+            shared, frame = len(key[1]) / CHARS_PER_TOKEN, 0
         chunk, tokens = [], shared
         for i in idxs:
             q, _, text = pairs[i]
-            own = len(text) if by == "question" else len(q.instructions) + sum(len(k) + len(v) + 6 for k, v in (q.options or {}).items())
-            cost = own / CHARS_PER_TOKEN + 40
+            if by == "item" and id(q) not in sizes:
+                sizes[id(q)] = len(json.dumps(_body(q, text, by), ensure_ascii=False))
+            cost = (frame + len(text) if by == "question" else sizes[id(q)]) / CHARS_PER_TOKEN + 40
             if chunk and (tokens + cost > prov.max_tokens or len(chunk) >= prov.max_questions
                           or (by == "question" and len(chunk) >= ITEMS_PER_REQUEST)):
                 plans.append((key, chunk))
@@ -309,10 +320,10 @@ def _answers(data: dict) -> dict:
 
 def _usage(prov: Provider, usage: dict) -> tuple[int, float]:
     """Billed input tokens and their USD. OpenAI counts cache reads and writes inside input_tokens."""
-    tokens = int(usage.get("input_tokens", usage.get("total_input_tokens", 0)))
+    tokens = int(usage.get("input_tokens") or usage.get("total_input_tokens") or 0)
     details = usage.get("input_tokens_details") or {}
-    read = int(details.get("cached_tokens", 0)) if prov.usd_per_cached_token else 0
-    write = int(details.get("cache_write_tokens", 0)) if prov.usd_per_cache_write_token else 0
+    read = int(details.get("cached_tokens") or 0) if prov.usd_per_cached_token else 0
+    write = int(details.get("cache_write_tokens") or 0) if prov.usd_per_cache_write_token else 0
     return tokens, ((tokens - read - write) * prov.usd_per_token + read * (prov.usd_per_cached_token or 0.0)
                     + write * (prov.usd_per_cache_write_token or 0.0))
 
@@ -355,29 +366,6 @@ def _read(answer: dict | None, question: Question) -> Answer | None:
 
 
 OnAnswers = Callable[[dict[int, Answer]], Awaitable[None]]
-
-
-def _run(coroutine):
-    """Run a coroutine from ordinary code. ``asyncio.run`` refuses inside a running event loop, so there it runs on a
-    thread of its own, and the caller (with its loop) waits."""
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        return asyncio.run(coroutine)
-    result: dict = {}
-
-    def work():
-        try:
-            result["value"] = asyncio.run(coroutine)
-        except BaseException as ex:  # noqa: BLE001  (handed to the caller below)
-            result["error"] = ex
-
-    thread = threading.Thread(target=work, daemon=True)
-    thread.start()
-    thread.join()
-    if "error" in result:
-        raise result["error"]
-    return result["value"]
 
 
 class Jev:
@@ -428,7 +416,7 @@ class Jev:
                 if r.status_code == 200:
                     return r.json()
                 last = f"HTTP {r.status_code}: {r.text[:300]}"
-                if r.status_code not in RETRY_STATUS:
+                if r.status_code not in RETRY_STATUS or attempt == MAX_RETRIES:
                     break
                 retry_after = r.headers.get("retry-after", "")
                 if retry_after.replace(".", "", 1).isdigit():
@@ -469,7 +457,8 @@ class Jev:
             if refused:  # after the spend is counted, so the paid answers survive in err.partial
                 raise JevError(f"{self.provider} refused {refused} of {len(chunk)} questions")
 
-        async with httpx.AsyncClient(headers=headers, timeout=self.timeout, transport=self._transport) as client:
+        # a proxy from the environment may sit on another computer, so a local service is asked directly
+        async with httpx.AsyncClient(headers=headers, timeout=self.timeout, transport=self._transport, trust_env=not self.is_local) as client:
             results = await asyncio.gather(*(run(*p) for p in _plan(pairs, by, self._prov)), return_exceptions=True)
         errors = [r for r in results if isinstance(r, BaseException)]
         if errors:

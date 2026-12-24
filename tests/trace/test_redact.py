@@ -1,10 +1,12 @@
 import json
+import re
+import time
 
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from constella.trace.redact import MAX_IDS, REASON_CHARS, Redactor, redact_reason
+from constella.trace.redact import MAX_IDS, MAX_REASON_INPUT, REASON_CHARS, Redactor, redact_reason
 from constella.trace.writer import RunTrace
 
 SECRETS = [
@@ -81,3 +83,19 @@ def test_ids_are_capped_with_their_total(tmp_path):
         t.step("score", "Many", item_ids=range(300))
     line = json.loads((tmp_path / "run" / "trace.jsonl").read_text().splitlines()[1])
     assert len(line["item_ids"]) == MAX_IDS and line["items_total"] == 300
+
+
+def test_a_page_pasted_as_a_reason_is_cut_before_it_is_searched():
+    started = time.perf_counter()
+    for text in ("a" * 200_000, "a." * 100_000, "word " * 40_000):
+        assert redact_reason(text).endswith("…")
+    assert time.perf_counter() - started < 1
+
+
+@pytest.mark.parametrize("secret", SECRETS)
+def test_the_first_cut_leaves_no_half_secret(secret):
+    # a long link shrinks to "[link]", which brings what follows it into the 300 characters that are kept
+    for room in range(1, len(secret) + 2):
+        link = "https://e.org/" + "x" * (MAX_REASON_INPUT - 15 - room)
+        out = redact_reason(f"{link} {secret} and more")
+        assert not re.search("hunter2|jane|bob|abcd|AKIA|AIza|a94a|eyJ|sk-|ghp", out), room
