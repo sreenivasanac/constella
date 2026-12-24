@@ -13,7 +13,7 @@ DESCRIPTION_CHARS = 500
 MIN_PARAGRAPH_CHARS = 40  # shorter ones are bylines, dates and cookie buttons
 
 # Set by the experiment in agentic_development_docs/experiments/phase1a_dom_extraction.md.
-TITLE_ORDER = ("og_title", "title", "twitter_title", "jsonld_title", "h1")
+TITLE_ORDER = ("title", "og_title", "twitter_title", "jsonld_title", "h1")
 DESCRIPTION_ORDER = ("og_description", "meta_description", "twitter_description", "jsonld_description", "first_p")
 
 # What a bot check, an error page or a sign-in wall calls itself. Not the page's title.

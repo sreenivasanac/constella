@@ -193,3 +193,10 @@ def test_youtube_and_arxiv():
     assert (a.title, a.description) == ("Bees!", "YouTube video by Ann")
     assert b.title == "[2401.00001] Bees" and b.final_url == "https://arxiv.org/abs/2401.00001v2"
     assert c.status == "http_error"
+
+
+def test_a_page_built_by_script_that_only_says_the_sites_name_is_empty():
+    net = FakeNet(pages={"acme.test/post/1": (200, HTML, b"<title>Acme</title>"), "acme.test/about": (200, HTML, html("Acme", "Tools for bees."))})
+    thin, about = run(net, ["https://acme.test/post/1", "https://acme.test/about"])
+    assert (thin.status, thin.title, thin.evidence_line()) == ("empty", None, None)
+    assert (about.status, about.title) == ("ok", "Acme")

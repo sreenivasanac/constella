@@ -182,6 +182,8 @@ class Fetcher:
         title, description = title_and_description(await asyncio.to_thread(read_signals, page.text()))
         if is_blocked_title(title):
             raise _Stop("blocked", "a sign-in wall, a bot check or an error page")
+        if title and not description and title.casefold() == host.split(".")[0]:  # "X" for x.com: the page was built by script and says nothing
+            title = None
         return LinkMeta(url, "ok" if title or description else "empty", title, description, page.url)
 
     async def _youtube(self, url: str, safe: httpx.URL) -> LinkMeta:
