@@ -1,7 +1,7 @@
 """Embedding groups: a way to SELECT items, never a label to apply wholesale.
 
 A host groups a set, shows the groups, picks one, and may group that subset
-again. Every label is still checked per item afterwards (see ``loop``).
+again. Every label is still checked per item afterwards.
 """
 
 from __future__ import annotations
@@ -90,9 +90,36 @@ def group(
         km = MiniBatchKMeans(n_clusters=k, random_state=seed, n_init=KMEANS_INITS, batch_size=KMEANS_BATCH)
         assigned = km.fit_predict(v)
 
-    rows_by_cluster = [np.flatnonzero(assigned == c) for c in range(k)]
+    return _build(v, ids, assigned, n_central, n_spread)
+
+
+def group_from_labels(vectors: np.ndarray, ids: list, labels: np.ndarray, n_central: int = N_CENTRAL, n_spread: int = N_SPREAD) -> list[Group]:
+    """Groups from any algorithm's output: one label per row. Same order and representatives as ``group``."""
+    v, labels = normalise(vectors), np.asarray(labels)
+    if not len(ids) == len(v) == len(labels):
+        raise ValueError("ids, vectors and labels must have the same length")
+    return _build(v, ids, labels, n_central, n_spread)
+
+
+def drill(vectors: np.ndarray, ids: list, path: str, seed: int = DEFAULT_SEED) -> Group:
+    """The group at a dotted path: "3.1" is group 1 of group 3. Group its members again for the next level."""
+    v, found = normalise(vectors), None
+    row_of = {item_id: n for n, item_id in enumerate(ids)}
+    rows = list(range(len(ids)))
+    for step in path.split("."):
+        groups = group(v[rows], [ids[r] for r in rows], seed=seed)
+        if not step.isdigit() or int(step) >= len(groups):
+            raise ValueError(f"no group {step!r} in path {path!r}; this level has groups 0 to {len(groups) - 1}")
+        found = groups[int(step)]
+        rows = [row_of[i] for i in found.ids]
+    return found
+
+
+def _build(v: np.ndarray, ids: list, assigned: np.ndarray, n_central: int, n_spread: int) -> list[Group]:
+    """Describe each cluster of the unit-length rows ``v``."""
+    rows_by_cluster = [np.flatnonzero(assigned == c) for c in np.unique(assigned)]
     # largest first; ties broken by first member, so ids do not depend on K-Means' own numbering
-    rows_by_cluster = sorted((r for r in rows_by_cluster if len(r)), key=lambda r: (-len(r), r[0]))
+    rows_by_cluster = sorted(rows_by_cluster, key=lambda r: (-len(r), r[0]))
 
     groups = []
     for gid, rows in enumerate(rows_by_cluster):
