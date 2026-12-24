@@ -162,14 +162,11 @@ def group(
         return []
 
     target = min(len(v), k or choose_k(len(v), max_groups))
-    if len(v) == 1 or (resolution is None and target == 1):
-        labels = np.zeros(len(v), dtype=int)
-    elif resolution is not None:
-        labels = _leiden(*_knn_graph(v, n_neighbors), resolution, seed)
-    elif target == len(v):
-        labels = np.arange(len(v))
+    if len(v) == 1 or (resolution is None and target in (1, len(v))):
+        labels = np.arange(len(v)) % target  # one group, or one for each item: no graph needed
     else:
-        labels = _leiden_near(*_knn_graph(v, n_neighbors), target, seed)
+        graph, weights = _knn_graph(v, n_neighbors)
+        labels = _leiden_near(graph, weights, target, seed) if resolution is None else _leiden(graph, weights, resolution, seed)
     return _build(v, ids, labels, n_central, n_spread)
 
 
