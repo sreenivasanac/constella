@@ -17,6 +17,7 @@ from dataclasses import dataclass, field, replace
 
 import httpx
 
+from constella._http import worth_retrying
 from constella._local import is_loopback_url
 from constella._sync import run as _run
 from constella.core.models import Item
@@ -28,7 +29,6 @@ MAX_USD = 0.50
 CONCURRENCY = 4
 TIMEOUT_S = 120.0
 RETRIES = 2
-RETRY_STATUS = {429, 500, 502, 503, 504}
 OUTPUT_TOKENS_PER_ITEM = 100
 OUTPUT_TOKENS_BASE = 50
 
@@ -259,7 +259,7 @@ async def describe_async(
 async def _post(client: httpx.AsyncClient, url: str, body: dict) -> dict:
     for attempt in range(RETRIES + 1):
         response = await client.post(url, json=body)
-        if response.status_code not in RETRY_STATUS or attempt == RETRIES:
+        if not worth_retrying(response) or attempt == RETRIES:
             break
         await asyncio.sleep(2**attempt)
     if response.status_code != 200:

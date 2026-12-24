@@ -21,6 +21,7 @@ from typing import Literal
 
 import httpx
 
+from constella._http import worth_retrying
 from constella._local import is_loopback_url
 from constella._sync import run as _run
 from constella.core.models import MAX_CHOICE_OPTIONS, NONE_CHOICE_KEY
@@ -76,7 +77,6 @@ TIMEOUT_S = 120.0
 MAX_RETRIES = 5
 BACKOFF_FIRST_S = 0.5
 BACKOFF_MAX_S = 30.0
-RETRY_STATUS = {425, 429, 500, 502, 503, 504, 529}  # too early (Fastino), rate limit, overload and server errors
 
 # Shape "question": the question is the state, each item is one Noul/Score whose instructions hold the item.
 ITEM_FRAME = {
@@ -416,7 +416,7 @@ class Jev:
                 if r.status_code == 200:
                     return r.json()
                 last = f"HTTP {r.status_code}: {r.text[:300]}"
-                if r.status_code not in RETRY_STATUS or attempt == MAX_RETRIES:
+                if not worth_retrying(r) or attempt == MAX_RETRIES:
                     break
                 retry_after = r.headers.get("retry-after", "")
                 if retry_after.replace(".", "", 1).isdigit():
