@@ -149,6 +149,14 @@ def test_the_search_stops_at_the_count_it_was_asked_for(monkeypatch):
     assert len(group(vectors, ids, k=4)) == 4
 
 
+def test_a_high_count_is_not_cut_off_by_the_search_range():
+    vectors, ids = random_vectors(1500)
+    assert abs(len(group(vectors, ids, k=1000)) - 1000) <= 20
+    # pairs with no edge between them part only at a resolution of about 200: 200 groups is nearer to 190 than 100
+    pairs = np.repeat(np.eye(100, dtype=np.float32), 2, axis=0)
+    assert len(group(pairs, list(range(200)), k=190, n_neighbors=1)) == 200
+
+
 def test_the_seed_decides_between_equally_good_cuts():
     vectors, ids = random_vectors(300)
     by_seed = [described(group(vectors, ids, resolution=1.0, seed=seed)) for seed in range(4)]

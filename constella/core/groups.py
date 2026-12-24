@@ -22,7 +22,7 @@ KNN_BLOCK_ROWS = 1000  # rows compared with all others at once; with 30,000 item
 MIN_EDGE_WEIGHT = 1e-6  # Leiden needs positive weights, and a cosine can be zero or negative
 # The range and length of the search for a group count; a higher resolution gives more groups
 LEIDEN_RES_LOW = 0.05
-LEIDEN_RES_HIGH = 60.0
+LEIDEN_RES_HIGH = 60.0  # enough for a few hundred groups; the search raises it for more
 LEIDEN_SEARCH_STEPS = 14
 
 
@@ -108,7 +108,7 @@ def _leiden(graph, weights: list[float], resolution: float, seed: int) -> np.nda
 
 def _leiden_near(graph, weights: list[float], target: int, seed: int) -> np.ndarray:
     """The Leiden pass whose group count is nearest the target, by bisecting the resolution on a log scale."""
-    low, high = LEIDEN_RES_LOW, LEIDEN_RES_HIGH
+    low, high, high_is_a_guess = LEIDEN_RES_LOW, LEIDEN_RES_HIGH, True
     best, best_miss = np.empty(0, dtype=int), (math.inf, 0)
     for _ in range(LEIDEN_SEARCH_STEPS):
         resolution = math.sqrt(low * high)
@@ -119,7 +119,12 @@ def _leiden_near(graph, weights: list[float], target: int, seed: int) -> np.ndar
             best, best_miss = labels, miss
         if count == target:
             break
-        low, high = (resolution, high) if count < target else (low, resolution)
+        if count > target:
+            high, high_is_a_guess = resolution, False
+        else:
+            low = resolution
+            if high_is_a_guess and low > high / 2:  # no pass has given too many groups yet, so the target may lie above
+                high *= 4
     return best
 
 
