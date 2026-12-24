@@ -249,3 +249,15 @@ def test_a_usage_field_that_is_null_does_not_lose_the_answer():
         return httpx.Response(200, json={"answers": {"q0": {"type": "noul", "noul": 0.9}}, "usage": {"input_tokens": None, "input_tokens_details": {"cached_tokens": None}}})
 
     assert Jev(api_key="k", transport=httpx.MockTransport(reply)).ask([(Q, 1, "a cat")])[0][0].value == 0.9
+
+
+def test_two_options_never_differ_only_in_case():
+    options = {"u": "Not filed yet.", "a": "x", "b": "y", NONE_CHOICE_KEY: "None fits."}
+    names = Question("choice", "Which?", options=options, option_names={"u": "Uncategorized", "a": "AI/Rag", "b": "AI/RAG"}).wire_names()
+    assert names == {"u": "Uncategorized (2)", "a": "AI/Rag", "b": "AI/RAG (2)", NONE_CHOICE_KEY: NONE_WIRE_NAME}
+
+
+def test_the_levels_of_a_score_are_counted_once():
+    q = Question("score", "How good?", levels=("x" * 4000, "y" * 4000, "z" * 4000))
+    room = PROVIDERS["typesafe"].max_tokens / (12_000 / CHARS_PER_TOKEN)  # items that fit if only the levels counted
+    assert estimate([(q, n, "x") for n in range(100)]).requests <= 100 / room + 2

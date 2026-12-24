@@ -1,5 +1,6 @@
 import asyncio
 import json
+import sqlite3
 
 import httpx
 import pytest
@@ -142,3 +143,12 @@ def test_the_worst_case_holds_for_text_that_takes_a_token_a_byte():
 def test_one_reply_per_request():
     with pytest.raises(ValueError, match="n"):
         describe(ITEMS, URL, "m", PRICES, extra_body={"n": 8})
+
+
+def test_a_line_cache_can_be_closed_and_shared_between_processes(tmp_path):
+    one, two = LineCache(tmp_path / "d.sqlite"), LineCache(tmp_path / "d.sqlite")
+    one.put_many({"k": "line"})
+    assert two.get_many(["k"]) == {"k": "line"} and (tmp_path / "d.sqlite-wal").exists()
+    one.close(), two.close()
+    with pytest.raises(sqlite3.ProgrammingError):
+        one.get_many(["k"])

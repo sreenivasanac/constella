@@ -62,11 +62,12 @@ def annotate(item: Item, note: str | None) -> Item:
 
 
 class LineCache:
-    """Descriptions already paid for, in one SQLite file. Any object with these two methods will do instead."""
+    """Descriptions already paid for, in one SQLite file. Any object with ``get_many`` and ``put_many`` will do instead."""
 
     def __init__(self, path):
         self._lock = threading.Lock()
         self._db = sqlite3.connect(str(path), check_same_thread=False, timeout=30)
+        self._db.execute("PRAGMA journal_mode = WAL")  # as in DiskCache: one process can read while another writes
         self._db.execute("CREATE TABLE IF NOT EXISTS describe_cache (cache_key TEXT PRIMARY KEY, line TEXT NOT NULL)")
 
     def get_many(self, keys: Sequence[str]) -> dict[str, str]:
@@ -80,6 +81,10 @@ class LineCache:
     def put_many(self, lines: Mapping[str, str]) -> None:
         with self._lock, self._db:
             self._db.executemany("INSERT OR REPLACE INTO describe_cache VALUES (?,?)", lines.items())
+
+    def close(self) -> None:
+        with self._lock:
+            self._db.close()
 
 
 @dataclass

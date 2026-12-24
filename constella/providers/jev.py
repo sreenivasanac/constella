@@ -118,18 +118,18 @@ class Question:
         given = self.option_names or {}
         # "none of these" keeps its plain name, so a category called the same is the one to get a number
         none = (given.get(NONE_CHOICE_KEY) or NONE_WIRE_NAME)[-MAX_OPTION_NAME_CHARS:]
-        names, used = {}, {none} if NONE_CHOICE_KEY in (self.options or ()) else set()
+        names, used = {}, {none.casefold()} if NONE_CHOICE_KEY in (self.options or ()) else set()
         for option in self.options or ():
             if option == NONE_CHOICE_KEY:
                 names[option] = none
                 continue
             full = given.get(option) or option
             name, n = full[-MAX_OPTION_NAME_CHARS:], 1  # the end of a path is its most specific part
-            while name in used:
+            while name.casefold() in used:  # names that differ only in case look the same to a model
                 n += 1
                 suffix = f" ({n})"
                 name = full[-(MAX_OPTION_NAME_CHARS - len(suffix)) :] + suffix
-            used.add(name)
+            used.add(name.casefold())
             names[option] = name
         return names
 
@@ -191,7 +191,7 @@ def _plan(pairs: Sequence[Pair], by: str, prov: Provider = PROVIDERS[DEFAULT_PRO
     plans, sizes = [], {}  # sizes: characters of each question as sent, worked out once
     for key, idxs in buckets.items():
         if by == "question":
-            criteria = len(json.dumps(key.criteria(), ensure_ascii=False)) if key.criteria() else 0  # some providers get them with every item
+            criteria = len(json.dumps(key.criteria(), ensure_ascii=False)) if key.kind == "noul" and key.criteria() else 0  # some providers get them with every item
             shared, frame = (len(key.instructions) + criteria) / CHARS_PER_TOKEN, len(json.dumps(_body(key, "", by), ensure_ascii=False)) + criteria
         else:
             shared, frame = len(key[1]) / CHARS_PER_TOKEN, 0

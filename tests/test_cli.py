@@ -138,3 +138,11 @@ def test_new_vectors_put_the_old_category_vectors_out_of_use(ws, taxonomy, api):
     assert not api
     cli.main(["apply-taxonomy", str(ws.parent / "taxonomy.json"), "-w", str(ws), "--vectors", str(ws.parent / "c.npy")])
     cli.main(["overview", "-w", str(ws)])
+
+
+def test_export_needs_no_category_vectors(ws, taxonomy, api, capsys):
+    cli.main(["score", "-w", str(ws)])
+    cli.main(["embed", str(ws.parent / "items.jsonl"), "-w", str(ws), "--vectors", str(ws.parent / "v.npy")])
+    capsys.readouterr()
+    cli.main(["export", "-w", str(ws)])
+    assert '"primary": "Food/Bread"' in capsys.readouterr().out

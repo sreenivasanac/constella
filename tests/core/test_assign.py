@@ -159,7 +159,7 @@ DECISIONS = st.lists(st.one_of(
     st.builds(lambda t, d, at: pin(t, d, at), st.sampled_from(CATS), st.sampled_from(["pinned", "rejected", "rejected_subtree"]), TIMES),
     st.builds(lambda t, d, at: fpin(t, d, at), st.sampled_from(VALUES), st.sampled_from(["pinned", "rejected"]), TIMES),
     st.builds(state, st.sampled_from(["unplaced", "skipped"]), TIMES)), max_size=6)
-PROPOSALS = st.lists(st.lists(st.sampled_from(CATS), min_size=1, max_size=3, unique=True).map(lambda t: agent(*t)), max_size=2)
+PROPOSALS = st.lists(st.lists(st.sampled_from(CATS), min_size=1, max_size=3, unique=True).map(lambda t: agent(*t)) | st.just(agent(skipped=True)), max_size=2)
 CHOICE = st.none() | st.sampled_from([*CATS, "__none__"])
 CAP = st.none() | st.integers(1, 3)
 
@@ -186,6 +186,12 @@ def test_invariants(scores, decisions, proposals, choice, cap, accept, rnd):
         assert {t for t, m in placed.items() if m.source == "human"} == standing
     else:
         assert not placed and a.derived_disposition in (states[0].pinned_state, "facet_only")
+
+    facet_pinned = any(kind == "facet_value" and d.decision == "pinned" for (kind, _), d in latest.items())
+    if standing or facet_pinned or states:  # an agent may set an item aside only where no person has said anything about where it goes
+        assert a.skipped == (not standing and bool(states) and states[0].pinned_state == "skipped")
+    else:
+        assert a.skipped == any(p.skipped for p in proposals)
 
     others = [m for m in a.categories if m.source != "human"]
     for m in others:
@@ -249,3 +255,9 @@ def test_an_item_that_was_not_read_in_full_is_not_called_unplaced():
     assert (out["i"].derived_disposition, out["i"].evaluated_hash, out["j"].derived_disposition) == ("unscored", None, "unplaced")
     assert assign(scores, T)["i"].derived_disposition == "unplaced"  # nothing was said about hashes
     assert run({"food": 0.1}, human_decisions=[state("unplaced")], classification_hashes={})[0].derived_disposition == "unplaced"
+
+
+@pytest.mark.parametrize("decision, disposition", [(state("unplaced"), "unplaced"), (fpin("repo"), "facet_only"), (pin("food"), "placed"), (state("skipped"), "skipped")])
+def test_an_agent_cannot_set_aside_what_a_person_decided(decision, disposition):
+    a, _ = run(human_decisions=[decision], agent_proposals=[agent(skipped=True)])
+    assert a.derived_disposition == disposition

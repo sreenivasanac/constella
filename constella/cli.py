@@ -233,9 +233,9 @@ def cmd_score(args):
 
 def cmd_export(args):
     ws = Path(args.workspace)
-    taxonomy, _ = load_taxonomy(ws)
-    if not taxonomy or not (ws / "assignments.jsonl").exists():
+    if not (ws / "taxonomy.json").exists() or not (ws / "assignments.jsonl").exists():
         sys.exit("nothing is scored yet: run apply-taxonomy, then score")
+    taxonomy = read_taxonomy(ws / "taxonomy.json")
     assigned = {r["item_id"]: r for r in read_jsonl(ws / "assignments.jsonl")}
 
     def path(stable_id: str) -> str | None:

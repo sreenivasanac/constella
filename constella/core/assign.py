@@ -236,7 +236,9 @@ def assign(
         if not all(0 <= p <= 1 for p in row.values()):
             raise ValueError(f"scores must be between 0 and 1; item {item_id!r} has one that is not")
         human = _human(by_item_h.get(item_id, ()), taxonomy)
-        skipped = item_id in skipped_ids or human.state == "skipped" or (any(p.skipped for p in proposals) and not human.pins)
+        # an agent may set an item aside only where no person has said where it goes
+        decided = human.pins or human.facet_pins or human.state
+        skipped = item_id in skipped_ids or human.state == "skipped" or (any(p.skipped for p in proposals) and not decided)
 
         candidates = [] if skipped or human.state else _category_candidates(row, proposals, choice, taxonomy, human, accept)
         if suppress_ancestors:
