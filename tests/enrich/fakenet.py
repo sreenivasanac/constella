@@ -1,6 +1,8 @@
 """A pretend internet for the fetcher: a resolver, a socket backend and a clock. The real transport,
 connection pool and HTTP parser run on top of it, so these tests cover the code that opens connections."""
 
+import asyncio
+
 import httpcore
 
 
@@ -50,6 +52,7 @@ class FakeNet(httpcore.AsyncNetworkBackend):
     def __init__(self, dns=None, pages=None):
         self.dns, self.pages = dns or {}, pages or {}
         self.lookups, self.connects, self.requests, self.now = [], [], [], 0.0
+        self.sleepers = []
 
     async def resolve(self, host, port):
         answers = self.dns.get(host, [["93.184.216.34"]])
@@ -65,4 +68,11 @@ class FakeNet(httpcore.AsyncNetworkBackend):
         raise AssertionError("unix socket")
 
     async def sleep(self, seconds):
-        self.now += seconds
+        """Virtual time: once everything else has had a chance to run, the earliest sleeper moves the clock."""
+        deadline = self.now + seconds
+        self.sleepers.append(deadline)
+        while self.now < deadline:
+            await asyncio.sleep(0.005)
+            if deadline == min(self.sleepers):
+                self.now = max(self.now, deadline)
+        self.sleepers.remove(deadline)
