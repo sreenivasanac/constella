@@ -28,8 +28,8 @@ CONCURRENCY = 4
 TIMEOUT_S = 120.0
 RETRIES = 2
 RETRY_STATUS = {429, 500, 502, 503, 504}
-# Used for the worst case, so they err high: English is nearer 4 characters a token, other scripts nearer 1.
-WORST_CHARS_PER_TOKEN = 2
+# Used for the worst case, so they err high: English is nearer 4 bytes a token, and other scripts take 2 or 3 bytes a character.
+WORST_BYTES_PER_TOKEN = 2
 OUTPUT_TOKENS_PER_ITEM = 100
 OUTPUT_TOKENS_BASE = 50
 
@@ -185,7 +185,7 @@ async def describe_async(
         return (tokens_in * prices[0] + tokens_out * prices[1]) / 1e6
 
     def worst(body: dict) -> tuple[float, int]:
-        return len(json.dumps(body["messages"], ensure_ascii=False)) / WORST_CHARS_PER_TOKEN, body[output_limit_field]
+        return len(json.dumps(body["messages"], ensure_ascii=False).encode("utf-8", "replace")) / WORST_BYTES_PER_TOKEN, body[output_limit_field]
 
     bodies = [_body([texts[k] for k in batch], model, output_limit_field, extra_body or {}) for batch in batches]
     if dry_run:

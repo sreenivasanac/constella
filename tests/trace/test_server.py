@@ -16,7 +16,7 @@ def served(tmp_path):
     trace = RunTrace(tmp_path, "r")
     trace.step("score", "First")
     server = make_server(tmp_path, "r", port=0)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True)
     thread.start()
     yield server, trace
     server.shutdown()

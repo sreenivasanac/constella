@@ -74,6 +74,7 @@ def test_half_written_and_unreadable_lines(tmp_path):
     again.step("score", "Two")
     got = read_trace(t.log)
     assert [s["reason"] for s in got["steps"]] == ["One", "Two"] and got["steps"][-1]["seq"] == 2 and got["bad_lines"] == 4 and not got["partial"]
+    assert t.log.read_text().splitlines()[-2].startswith('{"kind": "run_start"')  # on a line of its own, not glued to the broken one
 
 
 def test_a_step_after_the_end_means_the_run_goes_on(tmp_path):

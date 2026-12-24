@@ -198,3 +198,15 @@ def test_answers_are_stored_while_the_rest_is_still_running():
     with pytest.raises((asyncio.CancelledError, JevError)):
         asyncio.run(go())
     assert first_stored == [1] and len(cache) == 1
+
+
+def test_a_partial_failure_lines_up_with_what_was_asked(tmp_path):
+    """Cached, repeated and failed questions in one call: each answer stays with its own item."""
+    cache = DiskCache(tmp_path / "a.sqlite")
+    ask_cached(fake("typesafe", lambda *_: {"probability": 0.9}), [(Q, "held", "held text")], cache, "item")
+    client = fake("typesafe", lambda name, q, shared: None if "bad" in str(shared) else {"probability": 0.2})
+    pairs = [(Q, "new", "new text"), (Q, "held", "held text"), (Q, "bad", "bad text"), (Q, "twin", "new text")]
+    with pytest.raises(JevError) as err:
+        ask_cached(client, pairs, cache, "item")
+    answers, spend = err.value.partial
+    assert [a and a.value for a in answers] == [0.2, 0.9, None, 0.2] and spend.cached == 2
