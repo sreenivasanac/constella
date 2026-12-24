@@ -261,3 +261,9 @@ def test_the_levels_of_a_score_are_counted_once():
     q = Question("score", "How good?", levels=("x" * 4000, "y" * 4000, "z" * 4000))
     room = PROVIDERS["typesafe"].max_tokens / (12_000 / CHARS_PER_TOKEN)  # items that fit if only the levels counted
     assert estimate([(q, n, "x") for n in range(100)]).requests <= 100 / room + 2
+
+
+@pytest.mark.parametrize("provider, requests", [("typesafe", 1), ("fastino", 1), ("local", 1), ("gemini", 2), ("openai", 5)])
+def test_criteria_count_per_item_only_where_they_are_sent_per_item(provider, requests):
+    q = Question("noul", "Is it?", "y" * 4000, "n" * 4000)
+    assert estimate([(q, n, "x") for n in range(100)], provider=provider).requests == requests

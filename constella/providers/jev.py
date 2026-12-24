@@ -191,8 +191,9 @@ def _plan(pairs: Sequence[Pair], by: str, prov: Provider = PROVIDERS[DEFAULT_PRO
     plans, sizes = [], {}  # sizes: characters of each question as sent, worked out once
     for key, idxs in buckets.items():
         if by == "question":
-            criteria = len(json.dumps(key.criteria(), ensure_ascii=False)) if key.kind == "noul" and key.criteria() else 0  # some providers get them with every item
-            shared, frame = (len(key.instructions) + criteria) / CHARS_PER_TOKEN, len(json.dumps(_body(key, "", by), ensure_ascii=False)) + criteria
+            criteria = len(json.dumps(key.criteria(), ensure_ascii=False)) if key.kind == "noul" and key.criteria() else 0
+            repeated = 0 if any(prov is PROVIDERS[name] for name in SYSTEM_ONE) else criteria  # _plain copies them into every question
+            shared, frame = (len(key.instructions) + criteria) / CHARS_PER_TOKEN, len(json.dumps(_body(key, "", by), ensure_ascii=False)) + repeated
         else:
             shared, frame = len(key[1]) / CHARS_PER_TOKEN, 0
         chunk, tokens = [], shared

@@ -64,3 +64,8 @@ def test_assignments_from_before_a_merge_or_a_delete():
     found = diagnose(old, t)
     assert found["hints"]["sizes"]["agents"] == 2 and "travel" not in found["hints"]["sizes"] and "rag" not in found["hints"]["sizes"]
     assert found["facet_values"] == {"repo": 0, "kosha": 0, "tots": 0} and found["near_misses"] == [("agents", 1)]
+
+
+def test_two_values_merged_into_one_count_an_item_once():
+    old = {i: Assignment(i, facets={"project": [FacetMatch("project", "kosha"), FacetMatch("project", "tots")]}) for i in "ab"}
+    assert diagnose(old, taxonomy().merge("kosha", "tots").taxonomy)["facet_values"]["tots"] == 2

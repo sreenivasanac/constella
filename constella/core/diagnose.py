@@ -51,8 +51,9 @@ def tree_hints(assignments: Mapping[str, Assignment], taxonomy: Taxonomy) -> dic
 def diagnose(assignments: Mapping[str, Assignment], taxonomy: Taxonomy) -> dict:
     """Counts by outcome, source and facet value, the categories that most often just miss, and ``tree_hints``."""
     values = Counter(dict.fromkeys(taxonomy.values, 0))
-    held = (taxonomy.resolve(m.facet_value_stable_id) for a in assignments.values() for ms in a.facets.values() for m in ms)
-    values.update(sid for sid in held if sid in taxonomy.values)  # an assignment may be older than a merge or a delete
+    for a in assignments.values():
+        held = {taxonomy.resolve(m.facet_value_stable_id) for ms in a.facets.values() for m in ms}  # a set: two values may have been merged since
+        values.update(sid for sid in held if sid in taxonomy.values)  # and one may have been deleted
     found = Counter(a.derived_disposition for a in assignments.values())
     # near misses matter where nothing was accepted: they say which category is described too narrowly
     missed = ([sid for old, _ in a.near_misses if (sid := taxonomy.resolve(old))] for a in assignments.values() if not a.categories)
