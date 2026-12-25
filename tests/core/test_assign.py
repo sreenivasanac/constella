@@ -48,6 +48,8 @@ CASES = [
     ("never scored", {}, {}, [], "unscored"),
     ("choice abstains, agent label stays", {"rag": .9}, {"choice_selections": {"i": "__none__"}, "agent_proposals": [agent("food")]}, [("food", "primary", A)], "placed"),
     ("choice abstains", None, {"choice_selections": {"i": "__none__"}}, [], "unplaced"),
+    ("choice flags new category, agent label stays", {"rag": .9}, {"choice_selections": {"i": "__new_category__"}, "agent_proposals": [agent("food")]}, [("food", "primary", A)], "placed"),
+    ("choice flags new category", {"rag": .9}, {"choice_selections": {"i": "__new_category__"}}, [], "unplaced"),
     ("choice winner without a score", None, {"choice_selections": {"i": "rag"}}, [("rag", "primary", C)], "placed"),
     ("choice winner under the cut-off", {"rag": .6, "food": .2}, {"choice_selections": {"i": "rag"}}, [], "unplaced"),
     ("a rejection blocks only that category", {"agents": .99, "mcp": .9}, {"human_decisions": [pin("agents", "rejected")]}, [("mcp", "primary", C)], "placed"),
@@ -160,7 +162,7 @@ DECISIONS = st.lists(st.one_of(
     st.builds(lambda t, d, at: fpin(t, d, at), st.sampled_from(VALUES), st.sampled_from(["pinned", "rejected"]), TIMES),
     st.builds(state, st.sampled_from(["unplaced", "skipped"]), TIMES)), max_size=6)
 PROPOSALS = st.lists(st.lists(st.sampled_from(CATS), min_size=1, max_size=3, unique=True).map(lambda t: agent(*t)) | st.just(agent(skipped=True)), max_size=2)
-CHOICE = st.none() | st.sampled_from([*CATS, "__none__"])
+CHOICE = st.none() | st.sampled_from([*CATS, "__none__", "__new_category__"])
 CAP = st.none() | st.integers(1, 3)
 
 
@@ -201,7 +203,8 @@ def test_invariants(scores, decisions, proposals, choice, cap, accept, rnd):
         assert ("category", t) not in latest or latest["category", t].decision == "pinned"
         assert not any(latest.get(("category", x)) and latest["category", x].decision == "rejected_subtree" for x in up)
         assert not any(t in T.tree.ancestors_of(x) for x in placed)  # nothing deeper beside it
-        assert choice != "__none__" or m.source != "classifier"
+        assert choice not in ("__none__", "__new_category__") or m.source != "classifier"
+    assert a.needs_new_category == (choice == "__new_category__" and not a.categories and not a.skipped and (bool(standing) or not states))
     limit = cap or T.tree.max_categories
     assert len(others) <= max(0, limit - (len(placed) - len(others)))
     assert [m.role for m in a.categories] == ["primary", "secondary", "other", "other", "other", "other", "other"][: len(a.categories)]

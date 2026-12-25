@@ -41,10 +41,32 @@ def test_choice_round_keeps_facets_as_yes_no():
     run = score_items(fake("gemini", by_word, calls), ITEMS, T, kind="choice")
     assert run.choice_selections == {"a": "mcp", "b": "food", "c": "__none__"}
     assert [q["type"] for q in calls[0]["questions"].values()] == ["choice", "noul", "noul", "noul", "noul"]
-    assert "Box" not in calls[0]["questions"]["q0"]["criteria"]
+    criteria = calls[0]["questions"]["q0"]["criteria"]
+    assert "Box" not in criteria and "needs_new_category" in criteria and "uncategorized" in criteria
     out = assign(run.scores, T, choice_selections=run.choice_selections)
     assert [list(out[i].category_ids()) for i in "abc"] == [["mcp"], ["food"], []] and out["c"].derived_disposition == "unplaced"
-    assert "__none__" not in run.scores["a"]
+    assert "__none__" not in run.scores["a"] and "__new_category__" not in run.scores["a"]
+    assert "a" in run.new_category_scores
+
+    calls.clear()
+    score_items(fake("gemini", by_word, calls), ITEMS[:1], T, kind="choice", include_new_category=False)
+    assert "needs_new_category" not in calls[0]["questions"]["q0"]["criteria"]
+
+
+def test_choice_round_tracks_needs_new_category_without_forcing_fit():
+    def flag_tax(name, q, shared):
+        if q["type"] == "choice":
+            winner = "needs_new_category" if "tax" in shared else "uncategorized"
+            probs = {o: 0.8 if o == winner else 0.2 / (len(q["criteria"]) - 1) for o in q["criteria"]}
+            return {"type": "choice", "choice": winner, "confidence": 0.8, "probabilities": probs}
+        return by_word(name, q, shared)
+
+    run = score_items(fake("typesafe", flag_tax), [ITEMS[2]], T, kind="choice")
+    assert run.choice_selections == {"c": "__new_category__"}
+    assert run.new_category_scores == {"c": 0.8}
+    assert "__new_category__" not in run.scores["c"] and "__none__" not in run.scores["c"]
+    out = assign(run.scores, T, choice_selections=run.choice_selections, classification_hashes=run.classification_hashes)
+    assert out["c"].derived_disposition == "unplaced" and out["c"].needs_new_category is True
 
 
 def test_sensitive_items_may_go_to_a_server_on_this_computer():

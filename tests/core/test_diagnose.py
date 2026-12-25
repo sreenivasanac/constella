@@ -69,3 +69,8 @@ def test_assignments_from_before_a_merge_or_a_delete():
 def test_two_values_merged_into_one_count_an_item_once():
     old = {i: Assignment(i, facets={"project": [FacetMatch("project", "kosha"), FacetMatch("project", "tots")]}) for i in "ab"}
     assert diagnose(old, taxonomy().merge("kosha", "tots").taxonomy)["facet_values"]["tots"] == 2
+
+
+def test_diagnose_lists_items_needing_new_category():
+    out = assign({"b": {"rag": .9}, "a": {"food": .8}, "c": {"rag": .9}}, T, choice_selections={"b": "__new_category__", "a": "__new_category__", "c": "__none__"})
+    assert diagnose(out, T)["needs_new_category"] == ["a", "b"]

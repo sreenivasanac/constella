@@ -12,6 +12,8 @@ from functools import cached_property
 
 from constella.core.models import (
     MAX_CHOICE_OPTIONS,
+    NEW_CATEGORY_CHOICE_DESC,
+    NEW_CATEGORY_CHOICE_KEY,
     NONE_CHOICE_DESC,
     NONE_CHOICE_KEY,
     PATH_SEP,
@@ -325,16 +327,28 @@ class Taxonomy:
                             for v in f.values if included(v)]
         return out
 
-    def to_choice_options(self, scope: str = "scorable", targets: Sequence[str] | None = None, *, include_none: bool = True) -> dict[str, str]:
+    def to_choice_options(
+        self,
+        scope: str = "scorable",
+        targets: Sequence[str] | None = None,
+        *,
+        include_none: bool = True,
+        include_new_category: bool = False,
+    ) -> dict[str, str]:
         """{stable id: description} for one Choice question, with ``__none__`` last when ``include_none``.
 
         Without ``targets`` the options are the categories. One question picks one answer, so targets must be
-        all categories or all values of one facet.
+        all categories or all values of one facet. ``include_new_category`` adds ``__new_category__`` before
+        ``__none__`` for category questions so substantive misfits are separated from low-substance items.
         """
         criteria = self.to_criteria("categories" if scope == "scorable" and targets is None else scope, targets)
         if len({(c.kind, c.facet_stable_id) for c in criteria}) > 1:
             raise ValueError("a choice is between categories, or between the values of one facet")
+        if include_new_category and any(c.kind != "category" for c in criteria):
+            raise ValueError("include_new_category applies to categories, not facet values")
         options = {c.target_stable_id: c.description for c in criteria}
+        if include_new_category:
+            options[NEW_CATEGORY_CHOICE_KEY] = NEW_CATEGORY_CHOICE_DESC
         if include_none:
             options[NONE_CHOICE_KEY] = NONE_CHOICE_DESC
         if len(options) > MAX_CHOICE_OPTIONS:

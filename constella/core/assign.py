@@ -13,6 +13,7 @@ import numpy as np
 
 from constella.core.groups import normalise
 from constella.core.models import (
+    NEW_CATEGORY_CHOICE_KEY,
     NONE_CHOICE_KEY,
     Assignment,
     CategoryMatch,
@@ -127,11 +128,14 @@ def _human(decisions: Iterable[HumanDecision], taxonomy: Taxonomy) -> _Human:
     )
 
 
+_ABSTAIN_CHOICES = (NONE_CHOICE_KEY, NEW_CATEGORY_CHOICE_KEY)
+
+
 def _category_candidates(row, proposals, choice, taxonomy: Taxonomy, human: _Human, accept: float) -> list[_Candidate]:
     """Categories that something other than a person puts forward, before suppression and the cap."""
     tree = taxonomy.tree
     found = [_Candidate(m.category_stable_id, m.source, m.confidence, m.role) for p in proposals for m in p.categories]
-    if choice != NONE_CHOICE_KEY:
+    if choice not in _ABSTAIN_CHOICES:
         found += [_Candidate(t, "classifier", p) for t, p in row.items() if t in tree.by_id and p >= accept]
         if choice is not None and choice not in row:  # a winner that came with a score had to reach the cut-off above
             found.append(_Candidate(choice, "classifier"))
@@ -254,6 +258,7 @@ def assign(
         proposed_hash = next((p.evaluated_hash for p in proposals if p.evaluated_hash), None)
         under = [(t, p) for t, p in row.items() if p < accept and t in taxonomy.tree.by_id and _open(t, taxonomy, human)
                  and taxonomy.tree.by_id[t].scorable and taxonomy.tree.by_id[t].status != "rejected"]
+        needs_new_category = choice == NEW_CATEGORY_CHOICE_KEY and not categories and not skipped and not human.state
         out[item_id] = Assignment(
             item_id=item_id,
             categories=categories,
@@ -265,6 +270,7 @@ def assign(
                 *(f"facet:{taxonomy.path_or_slug(m.facet_value_stable_id)}" for ms in facets.values() for m in ms if _doubtful(m, doubtful_below)),
             ],
             near_misses=sorted(under, key=lambda x: (-x[1], x[0]))[:top_near_misses],
+            needs_new_category=needs_new_category,
         )
     return out
 

@@ -65,6 +65,7 @@ def diagnose(assignments: Mapping[str, Assignment], taxonomy: Taxonomy) -> dict:
         "multi_category": sum(len(a.categories) > 1 for a in assignments.values()),
         "sources": dict(Counter(m.source for a in assignments.values() for m in a.categories)),
         "near_misses": sorted(near.items(), key=lambda x: (-x[1], x[0])),
+        "needs_new_category": sorted(i for i, a in assignments.items() if a.needs_new_category),
         "facet_values": dict(values),
         "hints": tree_hints(assignments, taxonomy),
     }

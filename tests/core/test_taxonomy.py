@@ -166,7 +166,12 @@ def test_choice_options():
     options = t.to_choice_options()
     assert list(options) == ["ai", "agents", "mcp", "rag", "life", "food", "travel", "__none__"]
     assert options["mcp"] == t.tree.by_id["mcp"].description and "above" not in options["__none__"]
+    with_new = t.to_choice_options(include_new_category=True)
+    assert list(with_new) == ["ai", "agents", "mcp", "rag", "life", "food", "travel", "__new_category__", "__none__"]
+    assert "new category" in with_new["__new_category__"]
     assert list(t.to_choice_options(targets=["format"], include_none=False)) == ["repo", "video"]
+    with pytest.raises(ValueError, match="not facet values"):
+        t.to_choice_options(targets=["format"], include_new_category=True)
     with pytest.raises(ValueError, match="one facet"):
         t.to_choice_options(targets=["repo", "mcp"])
     with pytest.raises(ValueError, match="at least 2"):
@@ -175,6 +180,11 @@ def test_choice_options():
     assert len(big.to_choice_options(include_none=False)) == 255
     with pytest.raises(ValueError, match="shortlist"):
         big.to_choice_options()
+    just_under = Taxonomy(CategoryTree(tuple(cat(f"c{n}", f"C{n}") for n in range(253))))
+    assert len(just_under.to_choice_options(include_new_category=True)) == 255
+    too_big = Taxonomy(CategoryTree(tuple(cat(f"c{n}", f"C{n}") for n in range(254))))
+    with pytest.raises(ValueError, match="shortlist"):
+        too_big.to_choice_options(include_new_category=True)
 
 
 @pytest.mark.parametrize("description, rules", [

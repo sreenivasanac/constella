@@ -24,7 +24,7 @@ import httpx
 from constella._http import worth_retrying
 from constella._local import is_loopback_url
 from constella._sync import run as _run
-from constella.core.models import MAX_CHOICE_OPTIONS, NONE_CHOICE_KEY
+from constella.core.models import MAX_CHOICE_OPTIONS, NEW_CATEGORY_CHOICE_KEY, NONE_CHOICE_KEY
 from constella.providers.cache import Answer, ScoreCache, call, is_async
 
 JEV_URL = "https://api.typesafe.ai/v1/systemone"
@@ -73,6 +73,7 @@ CHARS_PER_TOKEN = 4.0  # English prose (measured on X posts); used only for esti
 ITEMS_PER_REQUEST = 100  # one question per item, as TypeSafe's search cookbook packs them
 MAX_OPTION_NAME_CHARS = 128  # Gemini's limit
 NONE_WIRE_NAME = "uncategorized"  # how the abstention option reads to the model; Gemini warns against "none_of_the_above"
+NEW_CATEGORY_WIRE_NAME = "needs_new_category"  # substantive item that fits no listed category well
 TIMEOUT_S = 120.0
 MAX_RETRIES = 5
 BACKOFF_FIRST_S = 0.5
@@ -116,12 +117,26 @@ class Question:
     def wire_names(self) -> dict[str, str]:
         """{option id: the name sent}: readable, short enough and unique. The same question always gets the same names."""
         given = self.option_names or {}
-        # "none of these" keeps its plain name, so a category called the same is the one to get a number
-        none = (given.get(NONE_CHOICE_KEY) or NONE_WIRE_NAME)[-MAX_OPTION_NAME_CHARS:]
-        names, used = {}, {none.casefold()} if NONE_CHOICE_KEY in (self.options or ()) else set()
-        for option in self.options or ():
-            if option == NONE_CHOICE_KEY:
-                names[option] = none
+        opts = self.options or {}
+        # synthetic abstention options keep their plain names (disambiguated against each other first,
+        # uncategorized winning ties), so a category called the same is the one to get a number
+        reserved: dict[str, str] = {}
+        used: set[str] = set()
+        for key, default in ((NONE_CHOICE_KEY, NONE_WIRE_NAME), (NEW_CATEGORY_CHOICE_KEY, NEW_CATEGORY_WIRE_NAME)):
+            if key not in opts:
+                continue
+            full = given.get(key) or default
+            name, n = full[-MAX_OPTION_NAME_CHARS:], 1
+            while name.casefold() in used:
+                n += 1
+                suffix = f" ({n})"
+                name = full[-(MAX_OPTION_NAME_CHARS - len(suffix)) :] + suffix
+            reserved[key] = name
+            used.add(name.casefold())
+        names = {}
+        for option in opts:
+            if option in reserved:
+                names[option] = reserved[option]
                 continue
             full = given.get(option) or option
             name, n = full[-MAX_OPTION_NAME_CHARS:], 1  # the end of a path is its most specific part

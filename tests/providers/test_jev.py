@@ -3,9 +3,9 @@ import json
 import httpx
 import pytest
 
-from constella.core.models import NONE_CHOICE_KEY
+from constella.core.models import NEW_CATEGORY_CHOICE_KEY, NONE_CHOICE_KEY
 from constella.providers import Answer, DiskCache, Jev, JevError, Question, ask_cached, cache_key, estimate
-from constella.providers.jev import CHARS_PER_TOKEN, MAX_RETRIES, NONE_WIRE_NAME, PROVIDERS
+from constella.providers.jev import CHARS_PER_TOKEN, MAX_RETRIES, NEW_CATEGORY_WIRE_NAME, NONE_WIRE_NAME, PROVIDERS
 
 Q = Question("noul", "Is this about cats?")
 
@@ -229,9 +229,17 @@ def test_no_wait_after_the_last_attempt(monkeypatch):
 
 
 def test_the_abstention_keeps_its_name_beside_a_category_called_the_same():
-    options = {"c1": "Not filed yet.", NONE_CHOICE_KEY: "None fits."}
-    names = Question("choice", "Which?", options=options, option_names={"c1": NONE_WIRE_NAME}).wire_names()
-    assert names == {"c1": f"{NONE_WIRE_NAME} (2)", NONE_CHOICE_KEY: NONE_WIRE_NAME}
+    options = {"c1": "Not filed yet.", "c2": "Missing topic.", NEW_CATEGORY_CHOICE_KEY: "New topic.", NONE_CHOICE_KEY: "None fits."}
+    names = Question("choice", "Which?", options=options, option_names={"c1": NONE_WIRE_NAME, "c2": "Needs_New_Category"}).wire_names()
+    assert names == {
+        "c1": f"{NONE_WIRE_NAME} (2)",
+        "c2": "Needs_New_Category (2)",
+        NEW_CATEGORY_CHOICE_KEY: NEW_CATEGORY_WIRE_NAME,
+        NONE_CHOICE_KEY: NONE_WIRE_NAME,
+    }
+    clash = Question("choice", "Which?", options={NEW_CATEGORY_CHOICE_KEY: "New", NONE_CHOICE_KEY: "None"},
+                     option_names={NEW_CATEGORY_CHOICE_KEY: NONE_WIRE_NAME}).wire_names()
+    assert clash == {NEW_CATEGORY_CHOICE_KEY: f"{NONE_WIRE_NAME} (2)", NONE_CHOICE_KEY: NONE_WIRE_NAME}
 
 
 @pytest.mark.parametrize("by", ["item", "question"])

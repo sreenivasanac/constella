@@ -22,7 +22,9 @@ DerivedDisposition = Literal["placed", "facet_only", "unplaced", "unscored", "sk
 
 PATH_SEP = "/"
 NONE_CHOICE_KEY = "__none__"  # the abstention option of a Choice question
-NONE_CHOICE_DESC = "Does not fit any of the other categories."  # not "above": Gemini reorders the options
+NONE_CHOICE_DESC = "Unclear, low-substance, or off-topic item that does not belong in any category."  # not "above": Gemini reorders the options
+NEW_CATEGORY_CHOICE_KEY = "__new_category__"  # substantive item that fits no existing category well
+NEW_CATEGORY_CHOICE_DESC = "Substantive item on a clear topic or goal that does not fit any other option well and may need a new category or subfolder."
 MAX_CHOICE_OPTIONS = 255  # every provider's limit, abstention included
 
 
@@ -233,6 +235,7 @@ class Assignment:
     skipped: bool = False
     doubtful_criterion_keys: list[str] = field(default_factory=list)  # accepted, but worth a spot check
     near_misses: list[tuple[str, float]] = field(default_factory=list)  # best categories under the cut-off
+    needs_new_category: bool = False  # substantive item that fit no listed category and may need a new one
 
     @property
     def derived_disposition(self) -> DerivedDisposition:
