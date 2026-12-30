@@ -74,6 +74,45 @@ ITEMS_PER_REQUEST = 100  # one question per item, as TypeSafe's search cookbook 
 MAX_OPTION_NAME_CHARS = 128  # Gemini's limit
 NONE_WIRE_NAME = "uncategorized"  # how the abstention option reads to the model; Gemini warns against "none_of_the_above"
 NEW_CATEGORY_WIRE_NAME = "needs_new_category"  # substantive item that fits no listed category well
+
+
+@dataclass(frozen=True)
+class CutoffProfile:
+    """Calibrated acceptance thresholds for one (provider, mode) combination."""
+
+    accept: float
+    secondary_accept: float
+    doubtful_below: float
+    new_category_accept: float = 0.40
+
+
+# Calibrated per-provider / per-mode defaults (LD-28, LD-40, DR-12).
+# Choice softmax sums to 1.0, so secondary_accept MUST be decoupled from noul's 0.85.
+CUTOFF_REGISTRY: dict[tuple[str, str], CutoffProfile] = {
+    ("typesafe", "noul"): CutoffProfile(accept=0.80, secondary_accept=0.85, doubtful_below=0.90, new_category_accept=0.50),
+    ("typesafe", "choice"): CutoffProfile(accept=0.50, secondary_accept=0.25, doubtful_below=0.70, new_category_accept=0.40),
+    ("fastino", "noul"): CutoffProfile(accept=0.80, secondary_accept=0.85, doubtful_below=0.90, new_category_accept=0.50),
+    ("fastino", "choice"): CutoffProfile(accept=0.50, secondary_accept=0.25, doubtful_below=0.70, new_category_accept=0.40),
+    ("gemini", "noul"): CutoffProfile(accept=0.80, secondary_accept=0.85, doubtful_below=0.90, new_category_accept=0.50),
+    ("gemini", "choice"): CutoffProfile(accept=0.50, secondary_accept=0.25, doubtful_below=0.70, new_category_accept=0.40),
+    ("openai", "noul"): CutoffProfile(accept=0.90, secondary_accept=0.92, doubtful_below=0.95, new_category_accept=0.50),
+    ("openai", "choice"): CutoffProfile(accept=0.60, secondary_accept=0.25, doubtful_below=0.80, new_category_accept=0.40),
+    ("local", "noul"): CutoffProfile(accept=0.80, secondary_accept=0.85, doubtful_below=0.90, new_category_accept=0.50),
+    ("local", "choice"): CutoffProfile(accept=0.50, secondary_accept=0.25, doubtful_below=0.70, new_category_accept=0.40),
+}
+
+
+def get_cutoffs(provider: str = DEFAULT_PROVIDER, kind: Literal["noul", "choice"] = "noul", n_options: int | None = None) -> CutoffProfile:
+    """Return calibrated cutoffs for ``(provider, kind)`` with gentle scaling for large choice option sets."""
+    base = CUTOFF_REGISTRY.get((provider, kind)) or CUTOFF_REGISTRY[(DEFAULT_PROVIDER, kind)]
+    if kind == "choice" and n_options is not None and n_options > 50:
+        return CutoffProfile(
+            accept=round(max(0.35, base.accept - 0.10), 4),
+            secondary_accept=round(max(0.18, base.secondary_accept - 0.05), 4),
+            doubtful_below=round(max(0.55, base.doubtful_below - 0.10), 4),
+            new_category_accept=base.new_category_accept,
+        )
+    return base
 TIMEOUT_S = 120.0
 MAX_RETRIES = 5
 BACKOFF_FIRST_S = 0.5
@@ -147,6 +186,26 @@ class Question:
             used.add(name.casefold())
             names[option] = name
         return names
+
+    def validate_wire_names(self) -> list[str]:
+        """Return advisory warnings if any option name exceeds 128 chars (tail-truncated) or required collision disambiguation."""
+        if self.kind != "choice":
+            return []
+        given = self.option_names or {}
+        opts = self.options or {}
+        wired = self.wire_names()
+        warnings_out: list[str] = []
+        for option in opts:
+            if option in (NONE_CHOICE_KEY, NEW_CATEGORY_CHOICE_KEY):
+                continue
+            full = given.get(option) or option
+            if len(full) > MAX_OPTION_NAME_CHARS:
+                warnings_out.append(
+                    f"option {option!r} name ({len(full)} chars) exceeds {MAX_OPTION_NAME_CHARS} chars; tail-truncated to {wired[option]!r}"
+                )
+            elif wired[option] != full:
+                warnings_out.append(f"option {option!r} name {full!r} collided and was disambiguated to {wired[option]!r}")
+        return warnings_out
 
     def criteria(self):
         """The API's ``criteria`` field, or None when the instructions stand alone."""
@@ -252,15 +311,18 @@ def _state(q: Question):
     return q.instructions
 
 
-def estimate(pairs: Sequence[Pair], by: str = "question", provider: str = DEFAULT_PROVIDER) -> Spend:
-    """What a call would cost, from character counts. No network. Within about 10% on English text for
-    TypeSafe (measured); the other providers' overheads come from a few probe requests."""
+def estimate(pairs: Sequence[Pair], by: str = "question", provider: str = DEFAULT_PROVIDER, model: str | None = None) -> Spend:
+    """What a call would cost, from character counts of the exact rendered wire request. No network. Within about 10%
+    on English text for TypeSafe (measured); the other providers' overheads come from a few probe requests."""
     prov = PROVIDERS[provider]
+    mdl = model or prov.model
     spend = Spend()
     for state, questions, chunk in _plan(pairs, by, prov):
-        if provider not in SYSTEM_ONE:  # count what is sent: _plain copies Noul criteria into every question
-            state, questions, _ = _plain(state, questions)
-        chars = len(json.dumps(state, ensure_ascii=False)) + sum(len(json.dumps(q, ensure_ascii=False)) for q in questions.values())
+        body = render_wire_request(provider, mdl, state, questions)
+        payload = body["state"] if provider in SYSTEM_ONE else body["input"]
+        qs = body["questions"]
+        q_chars = sum(len(json.dumps(q, ensure_ascii=False)) for q in (qs.values() if isinstance(qs, dict) else qs))
+        chars = len(json.dumps(payload, ensure_ascii=False)) + q_chars
         spend.requests += 1
         spend.asked += len(chunk)
         spend.input_tokens += int(prov.request_overhead + chars / CHARS_PER_TOKEN + prov.question_overhead * len(chunk))
@@ -296,8 +358,8 @@ def _plain(state, questions: dict) -> tuple[str, dict, bool]:
     return text, out, True
 
 
-def _request(provider: str, model: str, state, questions: dict) -> dict:
-    """The request body in the provider's own shape, from the TypeSafe-shaped state and questions."""
+def render_wire_request(provider: str, model: str, state, questions: dict) -> dict:
+    """Single authoritative wire renderer shared across preview, cost estimation, cache key, and live dispatch."""
     if provider in SYSTEM_ONE:
         return {"model": model, "state": state, "questions": questions}
     text, questions, framed = _plain(state, questions)
@@ -326,6 +388,9 @@ def _request(provider: str, model: str, state, questions: dict) -> dict:
         else:
             out.append({"type": "score", "name": k, "instructions": q["instructions"], "levels": [{"label": lv} for lv in c]})
     return {"model": model, "input": text, "questions": out}
+
+
+_request = render_wire_request  # internal alias preserved for compatibility
 
 
 def _answers(data: dict) -> dict:

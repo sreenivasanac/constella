@@ -2,9 +2,11 @@
 
 from constella.providers.cache import Answer, DiskCache, ScoreCache
 from constella.providers.jev import (
+    CUTOFF_REGISTRY,
     DEFAULT_PROVIDER,
     PROVIDERS,
     BudgetExceeded,
+    CutoffProfile,
     Jev,
     JevError,
     Question,
@@ -15,11 +17,29 @@ from constella.providers.jev import (
     estimate,
     estimate_uncached,
     estimate_uncached_async,
+    get_cutoffs,
+    render_wire_request,
 )
-from constella.providers.scoring import ScoreRun, criterion_question, estimate_items, estimate_items_async, score_items, score_items_async
+from constella.providers.scoring import (
+    PromptPreview,
+    ScoreRun,
+    criterion_question,
+    estimate_items,
+    estimate_items_async,
+    preview_prompts,
+    score_coarse_to_fine,
+    score_coarse_to_fine_async,
+    score_hybrid,
+    score_hybrid_async,
+    score_items,
+    score_items_async,
+)
 
 __all__ = [
-    "DEFAULT_PROVIDER", "PROVIDERS", "Answer", "BudgetExceeded", "DiskCache", "Jev", "JevError", "Question", "ScoreCache", "ScoreRun", "Spend",
+    "CUTOFF_REGISTRY", "DEFAULT_PROVIDER", "PROVIDERS", "Answer", "BudgetExceeded", "CutoffProfile", "DiskCache", "Jev", "JevError",
+    "PromptPreview", "Question", "ScoreCache", "ScoreRun", "Spend",
     "ask_cached", "ask_cached_async", "cache_key", "criterion_question", "estimate", "estimate_items",
-    "estimate_items_async", "estimate_uncached", "estimate_uncached_async", "score_items", "score_items_async",
+    "estimate_items_async", "estimate_uncached", "estimate_uncached_async", "get_cutoffs", "preview_prompts",
+    "render_wire_request", "score_coarse_to_fine", "score_coarse_to_fine_async", "score_hybrid", "score_hybrid_async",
+    "score_items", "score_items_async",
 ]

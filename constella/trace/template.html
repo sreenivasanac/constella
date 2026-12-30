@@ -68,6 +68,16 @@ dd.said { font-family: inherit; font-size: inherit; }
 .message p { margin: 0 0 var(--s3); font-size: 16px; color: var(--text); }
 .ghost { display: block; height: 14px; border-radius: 4px; background: var(--surface-2); }
 .skeleton .row { cursor: default; }
+.narrative { margin-bottom: var(--s6); padding: var(--s4); border: 1px solid var(--line); border-radius: 8px; background: var(--surface-2); }
+.narrative h2 { margin: 0 0 var(--s3); font-size: 15px; font-weight: 600; }
+.milestones { display: grid; gap: var(--s2); }
+.milestone { padding: var(--s2) var(--s3); border-left: 3px solid var(--accent); background: var(--surface); border-radius: 0 6px 6px 0; }
+.milestone-head { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: baseline; font-size: 13px; }
+.milestone-phase { font-weight: 600; }
+.milestone-summary { margin: var(--s1) 0 0; font-size: 14px; }
+.milestone-metrics { margin: var(--s1) 0 0; font-family: var(--mono); font-size: 12px; color: var(--text-2); }
+.tier2-toggle { display: flex; align-items: center; justify-content: space-between; margin: var(--s4) 0 var(--s3); padding: var(--s2) 0; border-bottom: 1px solid var(--line); }
+.tier2-toggle h2 { margin: 0; font-size: 14px; font-weight: 600; color: var(--text-2); }
 @media (max-width: 759px) {
   main { padding: var(--s4) var(--s4) 48px; }
   .head { display: none; }
@@ -92,6 +102,15 @@ dd.said { font-family: inherit; font-size: inherit; }
     <p id="total"></p>
   </header>
   <div id="notices" role="status"></div>
+  <section id="narrative" class="narrative" hidden>
+    <h2>Executive Narrative</h2>
+    <div id="milestones" class="milestones"></div>
+  </section>
+  <div id="tier2-bar" class="tier2-toggle" hidden>
+    <h2 id="tier2-title">Raw Tool-Call Log</h2>
+    <button id="toggle-raw" type="button" class="plain">Show raw log</button>
+  </div>
+  <div id="raw-log">
   <form class="filters" id="filters">
     <label>Tool<select id="tool"><option value="">All tools</option></select></label>
     <label>Status<select id="status"><option value="">Any status</option><option value="done">Done</option><option value="running">Running</option><option value="failed">Failed</option></select></label>
@@ -100,6 +119,7 @@ dd.said { font-family: inherit; font-size: inherit; }
   <div class="head" id="head" aria-hidden="true"><span>Time</span><span>Tool</span><span>Reason</span><span class="number">Items in, out</span><span class="number">Spend</span><span class="number">Took</span><span></span></div>
   <ol id="steps"></ol>
   <div id="message" class="message" hidden></div>
+  </div>
 </main>
 <script type="application/json" id="data">__TRACE_DATA__</script>
 <script>
@@ -108,7 +128,7 @@ const POLL_MS = 2000, QUIET_MS = 5 * 60 * 1000;
 const $ = (id) => document.getElementById(id);
 const live = $("data").textContent.trim() === "null";
 let trace = live ? null : JSON.parse($("data").textContent);
-let unreachable = false, timer = 0, asking = false;
+let unreachable = false, timer = 0, asking = false, rawExpanded = null;
 const rows = new Map(); // sequence number -> its elements, so a step is never drawn twice
 const view = readFragment();
 
@@ -281,6 +301,31 @@ function draw() {
   put($("state"), !trace.steps.length && now === "lost" ? "No end recorded" : { failed: "Failed" + (trace.error ? ": " + trace.error : ""), done: "Finished", lost: "No end recorded", running: "Running" }[now]
     + (failures && now !== "failed" ? ", " + failures + (failures === 1 ? " step failed" : " steps failed") : ""));
   put($("total"), money(trace.steps.reduce((sum, s) => sum + ((s.spend || {}).usd || 0), 0)) + " spent");
+  const msList = trace.milestones || [];
+  const hasNarrative = msList.length > 0;
+  $("narrative").hidden = !hasNarrative;
+  $("tier2-bar").hidden = !hasNarrative;
+  if (hasNarrative) {
+    if (rawExpanded === null) rawExpanded = Boolean(view.step || view.tool || view.status || view.q);
+    const msKey = JSON.stringify(msList);
+    if ($("milestones").dataset.key !== msKey) {
+      $("milestones").dataset.key = msKey;
+      $("milestones").replaceChildren(...msList.map((m) => {
+        const card = make("article", "milestone");
+        const head = make("div", "milestone-head");
+        head.append(make("span", "time", clock(m.at, true)), make("span", "milestone-phase", m.phase));
+        card.append(head, make("p", "milestone-summary", m.summary));
+        const entries = Object.entries(m.metrics || {});
+        if (entries.length) card.append(make("p", "milestone-metrics", entries.map(([k, v]) => k + ": " + plain(v)).join(" · ")));
+        return card;
+      }));
+    }
+    put($("tier2-title"), "Raw Tool-Call Log (" + number(trace.steps.length) + " steps)");
+    put($("toggle-raw"), rawExpanded ? "Hide raw log" : "Show raw log");
+    $("raw-log").hidden = !rawExpanded;
+  } else {
+    $("raw-log").hidden = false;
+  }
   const tools = [...new Set(trace.steps.map((s) => s.tool))].sort(), select = $("tool");
   if (view.tool && !tools.includes(view.tool)) tools.push(view.tool);
   for (const tool of tools) if (![...select.options].some((o) => o.value === tool)) select.append(new Option(tool, tool));
@@ -321,6 +366,7 @@ async function ask() {
 }
 
 $("q").value = view.q;
+$("toggle-raw").addEventListener("click", () => { rawExpanded = !rawExpanded; draw(); });
 $("filters").addEventListener("submit", (e) => e.preventDefault());
 $("filters").addEventListener("input", () => { view.tool = $("tool").value; view.status = $("status").value; view.q = $("q").value.trim(); writeFragment(); draw(); });
 addEventListener("hashchange", () => { Object.assign(view, readFragment()); $("q").value = view.q; draw(); });

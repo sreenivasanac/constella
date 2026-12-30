@@ -60,24 +60,58 @@ def shortlist_criteria(
     criterion_vectors: np.ndarray,
     n_categories: int | None = SHORTLIST,
     n_facet_values: int | None = None,
+    *,
+    taxonomy: Taxonomy | None = None,
+    max_per_root: int | None = None,
 ) -> dict[str, list[str]]:
     """The criteria worth asking about for each item: {item id: [stable id, ...]}. None means all of that kind.
 
     Categories and facet values are ranked apart, so a format such as "repo" never crowds out a topic.
+    When ``max_per_root`` and ``taxonomy`` are supplied, category shortlists cap how many candidates come from the
+    same root branch before backfilling from remaining ranked candidates (so deep branches don't crowd out secondary roots).
     """
     if len(ids) != len(item_vectors) or len(criteria) != len(criterion_vectors):
         raise ValueError("ids and item vectors, and criteria and criterion vectors, must have the same length")
+    if max_per_root is not None and max_per_root < 1:
+        raise ValueError("max_per_root must be at least 1")
     out: dict[str, list[str]] = {i: [] for i in ids}
+    root_of: dict[str, str] = {}
+    if taxonomy is not None and max_per_root is not None:
+        for c in taxonomy.tree.categories:
+            anc = taxonomy.tree.ancestors_of(c.stable_id)
+            root_of[c.stable_id] = anc[-1] if anc else c.stable_id
+
     for kind, n in (("category", n_categories), ("facet_value", n_facet_values)):
         rows = [r for r, c in enumerate(criteria) if c.kind == kind]
         if not rows:
             continue
         if n is None:
             nearest = np.tile(np.arange(len(rows)), (len(ids), 1))
+            for item_id, picks in zip(ids, nearest):
+                out[item_id] += [criteria[rows[p]].target_stable_id for p in picks]
+        elif kind == "category" and max_per_root is not None and taxonomy is not None:
+            ranked = shortlist(item_vectors, criterion_vectors[rows], len(rows))
+            for item_id, picks in zip(ids, ranked):
+                chosen: list[str] = []
+                overflow: list[str] = []
+                per_root: dict[str, int] = {}
+                for p in picks:
+                    sid = criteria[rows[p]].target_stable_id
+                    root = root_of.get(sid, sid)
+                    if per_root.get(root, 0) < max_per_root:
+                        chosen.append(sid)
+                        per_root[root] = per_root.get(root, 0) + 1
+                        if len(chosen) >= n:
+                            break
+                    else:
+                        overflow.append(sid)
+                if len(chosen) < n:
+                    chosen.extend(overflow[: n - len(chosen)])
+                out[item_id] += chosen
         else:
             nearest = shortlist(item_vectors, criterion_vectors[rows], n)
-        for item_id, picks in zip(ids, nearest):
-            out[item_id] += [criteria[rows[p]].target_stable_id for p in picks]
+            for item_id, picks in zip(ids, nearest):
+                out[item_id] += [criteria[rows[p]].target_stable_id for p in picks]
     return out
 
 
@@ -131,28 +165,102 @@ def _human(decisions: Iterable[HumanDecision], taxonomy: Taxonomy) -> _Human:
 _ABSTAIN_CHOICES = (NONE_CHOICE_KEY, NEW_CATEGORY_CHOICE_KEY)
 
 
-def _category_candidates(row, proposals, choice, taxonomy: Taxonomy, human: _Human, accept: float) -> list[_Candidate]:
+def _branch_mass_candidates(
+    row: Mapping[str, float],
+    taxonomy: Taxonomy,
+    human: _Human,
+    accept: float,
+    existing_targets: set[str],
+) -> list[_Candidate]:
+    """Evaluate subtree probability mass before suppress_ancestors so probability split across parent + children
+    (e.g. 0.35 + 0.30 + 0.30 = 0.95) does not drop a high-certainty item to unplaced."""
+    tree = taxonomy.tree
+    open_scores: dict[str, float] = {}
+    for t, p in row.items():
+        node = tree.by_id.get(t)
+        if node and node.scorable and node.status != "rejected" and _open(t, taxonomy, human):
+            open_scores[t] = p
+    if not open_scores:
+        return []
+
+    # Accumulate probability mass upward to every ancestor (and self)
+    subtree_mass: dict[str, float] = {}
+    subtree_members: dict[str, list[tuple[str, float]]] = {}
+    for t, p in open_scores.items():
+        for anc in (t, *tree.ancestors_of(t)):
+            subtree_mass[anc] = subtree_mass.get(anc, 0.0) + p
+            subtree_members.setdefault(anc, []).append((t, p))
+
+    # Find deepest branches whose total mass >= accept and that don't already have an accepted node
+    promoted: dict[str, _Candidate] = {}
+    # Sort deepest first so specific sub-branches win over root
+    nodes_by_depth = sorted(subtree_mass, key=lambda sid: (-len(tree.ancestors_of(sid)), -subtree_mass[sid], sid))
+    covered_ancestors: set[str] = set()
+    for branch_id in nodes_by_depth:
+        mass = subtree_mass[branch_id]
+        if mass < accept or branch_id in covered_ancestors:
+            continue
+        members = subtree_members[branch_id]
+        if any(m in existing_targets for m, _ in members):
+            covered_ancestors.update(tree.ancestors_of(branch_id))
+            continue
+        # Only promote when mass actually comes from multiple nodes in the branch
+        if len(members) < 2:
+            continue
+        best_target, _ = max(members, key=lambda x: (x[1], len(tree.ancestors_of(x[0])), x[0]))
+        promoted.setdefault(best_target, _Candidate(best_target, "classifier", min(1.0, mass)))
+        covered_ancestors.add(branch_id)
+        covered_ancestors.update(tree.ancestors_of(branch_id))
+    return list(promoted.values())
+
+
+def _category_candidates(
+    row,
+    proposals,
+    choice,
+    taxonomy: Taxonomy,
+    human: _Human,
+    accept: float,
+    *,
+    secondary_accept: float | None = None,
+    branch_mass_rollup: bool = False,
+) -> list[_Candidate]:
     """Categories that something other than a person puts forward, before suppression and the cap."""
     tree = taxonomy.tree
     found = [_Candidate(m.category_stable_id, m.source, m.confidence, m.role) for p in proposals for m in p.categories]
     if choice not in _ABSTAIN_CHOICES:
-        found += [_Candidate(t, "classifier", p) for t, p in row.items() if t in tree.by_id and p >= accept]
-        if choice is not None and choice not in row:  # a winner that came with a score had to reach the cut-off above
+        # In choice mode, secondary_accept may be lower than primary accept (softmax sums to 1.0).
+        min_floor = min(accept, secondary_accept) if secondary_accept is not None else accept
+        found += [_Candidate(t, "classifier", p) for t, p in row.items() if t in tree.by_id and p >= min_floor]
+        # Only treat an unscored choice winner as accepted when the provider omitted probabilities entirely.
+        if choice is not None and not row:
             found.append(_Candidate(choice, "classifier"))
     best: dict[str, _Candidate] = {}
     for c in sorted(found, key=lambda c: c.order):
         node = tree.by_id.get(c.target)
         if node and node.scorable and node.status != "rejected" and _open(c.target, taxonomy, human):
             best.setdefault(c.target, c)
+    if branch_mass_rollup and choice not in _ABSTAIN_CHOICES:
+        above_primary = {t for t, c in best.items() if c.source != "classifier" or c.confidence is None or c.confidence >= accept}
+        for rolled in _branch_mass_candidates(row, taxonomy, human, accept, above_primary):
+            existing = best.get(rolled.target)
+            if existing is None or (existing.source == "classifier" and (existing.confidence or 0.0) < (rolled.confidence or 0.0)):
+                best[rolled.target] = rolled
     pinned = {d.target_stable_id for d in human.pins}
-    return [c for c in best.values() if c.target not in pinned]
+    return [c for c in sorted(best.values(), key=lambda c: c.order) if c.target not in pinned]
 
 
 def _open(target: str, taxonomy: Taxonomy, human: _Human) -> bool:
     return target not in human.rejected and not human.blocked & {target, *taxonomy.tree.ancestors_of(target)}
 
 
-def _place(human: _Human, candidates: list[_Candidate], cap: int | None, secondary_accept: float) -> list[CategoryMatch]:
+def _place(
+    human: _Human,
+    candidates: list[_Candidate],
+    cap: int | None,
+    accept: float,
+    secondary_accept: float,
+) -> list[CategoryMatch]:
     """Pins first, then candidates while there is room. The role follows the position."""
     pins = [_Candidate(d.target_stable_id, "human", None, d.role) for d in human.pins]
     room = math.inf if cap is None else max(0, cap - len(pins))
@@ -163,8 +271,9 @@ def _place(human: _Human, candidates: list[_Candidate], cap: int | None, seconda
         if len(lead) + len(rest) >= room:
             break
         if primary_free and not lead:
-            lead.append(c)
-        elif c.source != "classifier" or c.confidence is None or c.confidence >= secondary_accept:
+            if c.source != "classifier" or c.confidence is None or c.confidence >= accept:
+                lead.append(c)
+        elif (not primary_free or lead) and (c.source != "classifier" or c.confidence is None or c.confidence >= secondary_accept):
             rest.append(c)
     return [CategoryMatch(c.target, ROLES[min(n, 2)], c.confidence, c.source) for n, c in enumerate([*lead, *pins, *rest])]
 
@@ -198,6 +307,7 @@ def assign(
     facet_accept: float | Mapping[str, float] = ACCEPT,
     doubtful_below: float = DOUBTFUL_BELOW,
     suppress_ancestors: bool = True,
+    branch_mass_rollup: bool | None = None,
     human_decisions: Sequence[HumanDecision] = (),
     agent_proposals: Sequence[Assignment] = (),
     choice_selections: Mapping[str, str] | None = None,
@@ -244,12 +354,33 @@ def assign(
         decided = human.pins or human.facet_pins or human.state
         skipped = item_id in skipped_ids or human.state == "skipped" or (any(p.skipped for p in proposals) and not decided)
 
-        candidates = [] if skipped or human.state else _category_candidates(row, proposals, choice, taxonomy, human, accept)
+        item_branch_mass = (choice is not None) if branch_mass_rollup is None else branch_mass_rollup
+        candidates = (
+            []
+            if skipped or human.state
+            else _category_candidates(
+                row,
+                proposals,
+                choice,
+                taxonomy,
+                human,
+                accept,
+                secondary_accept=secondary,
+                branch_mass_rollup=item_branch_mass,
+            )
+        )
         if suppress_ancestors:
-            held = {c.target for c in candidates} | {d.target_stable_id for d in human.pins}
-            above = {a for t in held for a in taxonomy.tree.ancestors_of(t)}
+            primary_free = all(p.role in ("secondary", "other") for p in human.pins)
+            # Only primary-eligible descendants (or any descendant when a human pin already fills primary) suppress ancestors,
+            # so a secondary-only child never wipes out a valid primary parent.
+            suppressors = {
+                c.target
+                for c in candidates
+                if not primary_free or c.source != "classifier" or c.confidence is None or c.confidence >= accept
+            } | {d.target_stable_id for d in human.pins}
+            above = {a for t in suppressors for a in taxonomy.tree.ancestors_of(t)}
             candidates = [c for c in candidates if c.target not in above]
-        categories = _place(human, candidates, cap, secondary)
+        categories = _place(human, candidates, cap, accept, secondary)
         facets = _facets(row, proposals, taxonomy, human, facet_cutoff, automatic=not skipped)
 
         # given hashes, an item without one was not read in full: some question about it got no answer

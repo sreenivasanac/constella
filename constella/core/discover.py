@@ -19,7 +19,10 @@ from constella.core.text import evidence_lines, one_line, scoring_text
 
 CHARS_PER_TOKEN = 4
 CARDS_MAX_TOKENS = 4000
-LINE_CHARS = 150  # of an item's text on its one-line sample
+PAGE_MAX_TOKENS = 5000
+LINE_CHARS = 150  # of an item's body text on its one-line sample
+MEDIA_CHARS = 100  # of an item's media extract/transcript, truncated independently
+LINK_CHARS = 70  # of an item's link title/summary, truncated independently
 MAX_TERMS = 8
 MAX_VOCABULARY = 50_000
 SNIPPET_CHARS = 80  # on each side of a match
@@ -107,11 +110,79 @@ class GroupCard:
     edge: list[Sample] = field(default_factory=list)  # far from the centre and from each other
 
 
-def sample_line(item: Item, fields: Sequence[str] = (), chars: int = LINE_CHARS) -> str:
+def _extract_media_and_link(item: Item) -> tuple[str, str, list[str]]:
+    """Separate media extracts, link titles, and any other evidence lines so each can be truncated independently."""
+    media_parts: list[str] = []
+    link_parts: list[str] = []
+    other_parts: list[str] = []
+
+    raw_media = item.meta.get("media")
+    if raw_media:
+        vals = raw_media if isinstance(raw_media, (list, tuple)) else [raw_media]
+        media_parts.extend(one_line(v) for v in vals if one_line(v))
+
+    raw_link = item.meta.get("link")
+    if raw_link:
+        vals = raw_link if isinstance(raw_link, (list, tuple)) else [raw_link]
+        link_parts.extend(one_line(v) for v in vals if one_line(v))
+
+    held = item.meta.get("evidence") or ()
+    if isinstance(held, dict):
+        for source, lines in held.items():
+            src = str(source).casefold()
+            seq = (lines,) if isinstance(lines, str) else lines
+            for line in seq:
+                clean = one_line(line)
+                if not clean:
+                    continue
+                if clean.startswith("◇") or any(k in src for k in ("media", "transcript", "ocr", "image", "video", "audio")):
+                    media_parts.append(clean.lstrip("◇").strip())
+                elif clean.startswith("→") or any(k in src for k in ("link", "url", "fetch", "web")):
+                    link_parts.append(clean.lstrip("→").strip())
+                else:
+                    other_parts.append(clean)
+    else:
+        for clean in evidence_lines(item):
+            if clean.startswith("◇"):
+                media_parts.append(clean.lstrip("◇").strip())
+            elif clean.startswith("→"):
+                link_parts.append(clean.lstrip("→").strip())
+            else:
+                other_parts.append(clean)
+
+    return " ".join(media_parts), " ".join(link_parts), other_parts
+
+
+def sample_line(
+    item: Item,
+    fields: Sequence[str] = (),
+    chars: int = LINE_CHARS,
+    *,
+    media_chars: int = MEDIA_CHARS,
+    link_chars: int = LINK_CHARS,
+) -> str:
+    """Compact media-rich one-line sample with independent body/media/link truncation:
+    ``[author|domain|type] head150 ◇media100 →link70``.
+    """
     if item.sensitive:
         return "(sensitive item, text withheld)"
     tags = "|".join(v for f in fields for v in _meta_values(item, f)[:1])
-    text = one_line(scoring_text(item))[:chars]
+    own = one_line((item.title + " " if item.title else "") + item.text)
+    media, link, other = _extract_media_and_link(item)
+
+    parts: list[str] = []
+    if own:
+        parts.append(own[:chars])
+    elif other:
+        parts.append(" ".join(other)[:chars])
+    if media and media_chars > 0:
+        parts.append(f"◇{media[:media_chars]}")
+    if link and link_chars > 0:
+        parts.append(f"→{link[:link_chars]}")
+    if not parts and item.meta.get("agent_note"):
+        parts.append(one_line(item.meta["agent_note"])[:chars])
+
+    text = " ".join(parts)
     return f"[{tags}] {text}" if tags else text
 
 
@@ -169,6 +240,41 @@ def _render_card(card: GroupCard, prefix: str, samples: int) -> str:
     shown = [("typical", s) for s in card.typical] + [("edge", s) for s in card.edge]
     lines += [f"  {kind}: {s.line}" for kind, s in shown[:samples]]
     return "\n".join(lines)
+
+
+def render_group_index(cards: Sequence[GroupCard], prefix: str = "", n_terms: int = 5) -> str:
+    """One compact table covering ALL groups (id | size | tight | top-5 terms | closest_cat) without dropping small clusters."""
+    total = sum(c.size for c in cards)
+    lines = [
+        f"{total} items in {len(cards)} groups (compact index; use group_cards to inspect media-rich samples)",
+        "id | size | tight | terms | closest",
+    ]
+    for c in cards:
+        top_terms = ", ".join(c.terms[:n_terms]) if c.terms else "-"
+        closest = f"{c.closest_category[0]} ({c.closest_category[1]:.2f})" if c.closest_category else "-"
+        lines.append(f"g{prefix}{c.id} | {c.size} | {c.cohesion:.2f} | {top_terms} | {closest}")
+    return "\n".join(lines)
+
+
+def render_card_page(
+    cards: Sequence[GroupCard],
+    start: int = 1,
+    end: int | None = None,
+    *,
+    page_size: int = 10,
+    max_tokens: int = PAGE_MAX_TOKENS,
+    prefix: str = "",
+) -> str:
+    """Render a 1-indexed inclusive slice of group cards (default 10/page) under a dedicated token cap."""
+    if not cards:
+        return "0 items in 0 groups"
+    s = max(1, start)
+    e = min(len(cards), (s + max(1, page_size) - 1) if end is None else end)
+    if s > len(cards) or e < s:
+        return f"No groups in range {start}..{end if end is not None else e} (valid range: 1..{len(cards)})"
+    subset = list(cards[s - 1 : e])
+    body = render_cards(subset, max_tokens=max_tokens, prefix=prefix)
+    return f"Showing groups {s}..{e} of {len(cards)}\n{body}"
 
 
 def render_cards(cards: Sequence[GroupCard], max_tokens: int = CARDS_MAX_TOKENS, prefix: str = "") -> str:
@@ -231,6 +337,82 @@ def similar(item_id: str, vectors: np.ndarray, ids: Sequence[str], k: int = 20) 
     if item_id not in ids:
         raise ValueError(f"no item with id {item_id!r}")
     return [hit for hit in semantic(vectors[ids.index(item_id)], vectors, ids, k + 1) if hit[0] != item_id][:k]
+
+
+def neighbors_summary(
+    query_ids: Sequence[str],
+    query_vectors: np.ndarray,
+    ref_ids: Sequence[str],
+    ref_vectors: np.ndarray,
+    ref_labels: dict[str, Sequence[str]],
+    *,
+    k: int = 5,
+    block: int = BLOCK_ROWS,
+) -> dict:
+    """Exact cosine nearest-neighbor folder summary in full embedding space (decoupled from 2D UMAP).
+
+    For each query item, finds its top-``k`` nearest reference items (excluding self) and aggregates
+    candidate labels by frequency and mean cosine similarity.
+    """
+    if len(query_ids) != len(query_vectors) or len(ref_ids) != len(ref_vectors):
+        raise ValueError("ids and vectors must have the same length")
+    if k < 1:
+        raise ValueError("k must be at least 1")
+    if len(query_ids) == 0 or len(ref_ids) == 0:
+        return {"items": len(query_ids), "k": k, "top_labels": [], "per_item": {}}
+
+    qv = normalise(query_vectors)
+    rv = normalise(ref_vectors)
+    ref_index = {rid: idx for idx, rid in enumerate(ref_ids)}
+    label_hits: Counter = Counter()
+    label_sim_sum: dict[str, float] = {}
+    per_item: dict[str, list[tuple[str, float, list[str]]]] = {}
+
+    take = min(k + 1, len(ref_ids))
+    for start in range(0, len(qv), block):
+        sims = qv[start : start + block] @ rv.T
+        top_idx = np.argpartition(-sims, take - 1, axis=1)[:, :take] if take < len(ref_ids) else np.tile(np.arange(len(ref_ids)), (len(sims), 1))
+        for local_row, qid in enumerate(query_ids[start : start + block]):
+            row_sims = sims[local_row]
+            cand = top_idx[local_row]
+            cand = cand[np.argsort(-row_sims[cand], kind="stable")]
+            self_idx = ref_index.get(qid)
+            picked: list[tuple[str, float, list[str]]] = []
+            for j in cand:
+                if self_idx is not None and int(j) == self_idx:
+                    continue
+                rid = ref_ids[int(j)]
+                sim = float(row_sims[int(j)])
+                lbls = list(ref_labels.get(rid, ()))
+                picked.append((rid, sim, lbls))
+                for lbl in lbls:
+                    label_hits[lbl] += 1
+                    label_sim_sum[lbl] = label_sim_sum.get(lbl, 0.0) + sim
+                if len(picked) >= k:
+                    break
+            per_item[qid] = picked
+
+    top_labels = [
+        (lbl, count, label_sim_sum[lbl] / count)
+        for lbl, count in sorted(label_hits.items(), key=lambda x: (-x[1], -label_sim_sum[x[0]] / x[1], x[0]))
+    ]
+    return {"items": len(query_ids), "k": k, "top_labels": top_labels, "per_item": per_item}
+
+
+def cluster_outliers(ids: Sequence[str], vectors: np.ndarray, top: int = 20) -> list[tuple[str, float]]:
+    """Exact cosine outliers furthest from the set's unit centroid, lowest similarity first."""
+    if len(ids) != len(vectors):
+        raise ValueError("ids and vectors must have the same length")
+    if len(ids) == 0 or top <= 0:
+        return []
+    v = normalise(vectors)
+    centroid = v.mean(axis=0)
+    norm = np.linalg.norm(centroid)
+    if norm > 0:
+        centroid = centroid / norm
+    sims = v @ centroid
+    order = np.argsort(sims, kind="stable")[:top]
+    return [(ids[int(i)], float(sims[int(i)])) for i in order]
 
 
 def stats(items: Sequence[Item], by: str, top: int = 20) -> dict:
