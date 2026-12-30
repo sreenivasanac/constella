@@ -22,8 +22,8 @@ KNN_BLOCK_ROWS = 1000  # rows compared with all others at once; with 30,000 item
 MIN_EDGE_WEIGHT = 1e-6  # Leiden needs positive weights, and a cosine can be zero or negative
 # The range and length of the search for a group count; a higher resolution gives more groups
 LEIDEN_RES_LOW = 0.05
-LEIDEN_RES_HIGH = 60.0  # enough for a few hundred groups; the search raises it for more
-LEIDEN_SEARCH_STEPS = 14
+LEIDEN_RES_HIGH = 120.0  # reaches k=200 reliably on ~8k corpora; the search still raises it if needed
+LEIDEN_SEARCH_STEPS = 18
 
 
 @dataclass
@@ -232,5 +232,6 @@ def nearest_groups(groups: list[Group], n: int = 2) -> dict[int, list[tuple[int,
     centroids = np.stack([g.centroid for g in groups])
     sims = centroids @ centroids.T
     np.fill_diagonal(sims, -np.inf)
-    order = np.argsort(-sims, axis=1, kind="stable")[:, :n]
+    take = min(n, len(groups) - 1)
+    order = np.argsort(-sims, axis=1, kind="stable")[:, :take]
     return {g.id: [(groups[j].id, float(sims[i, j])) for j in order[i]] for i, g in enumerate(groups)}
